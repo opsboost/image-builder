@@ -263,8 +263,8 @@ gokrazy_dhcp_release_tag="ci_c150ed5_2"
 
 # provisioner: systemd images get it from PROVISIONER_BIN_DIR (linux-<arch>/
 # or flat) or else from the release PROVISIONER_RELEASE_TAG, and
-# fetch-provision@.service runs provisioner fetch. OpenWrt flavours whose
-# overlay runs fetch-profiles get it the same way as /usr/sbin/provisioner
+# fetch-provision@.service runs provisioner fetch. OpenWrt builds it as a
+# package from openwrt-config's feed
 provisioner_repo_url="https://github.com/bbusse/provisioner"
 provisioner_release_tag="${PROVISIONER_RELEASE_TAG:-latest}"
 provisioner_bin_dir="${PROVISIONER_BIN_DIR:-}"
@@ -1449,11 +1449,11 @@ add_network_debug_print() {
         "${path}/multi-user.target.wants/network-debug.service"
 }
 
-put_provisioner() {
+install_provisioner() {
+    local mnt_path
+    mnt_path="${1}"
     local target_arch
-    target_arch="${1}"
-    local dest
-    dest="${2}"
+    target_arch="${2}"
 
     local src
     local build_dir
@@ -1463,12 +1463,12 @@ put_provisioner() {
             [ -f "${src}" ] && break
         done
         if [ ! -f "${src}" ]; then
-            error "$(printf "put_provisioner: no provisioner for %s in %s\n" "${target_arch}" "${provisioner_bin_dir}")"
+            error "$(printf "install_provisioner: no provisioner for %s in %s\n" "${target_arch}" "${provisioner_bin_dir}")"
             exit 1
         fi
     else
         if [ -z "${provisioner_release_tag}" ]; then
-            error "$(printf "put_provisioner: set PROVISIONER_BIN_DIR or PROVISIONER_RELEASE_TAG\n")"
+            error "$(printf "install_provisioner: set PROVISIONER_BIN_DIR or PROVISIONER_RELEASE_TAG\n")"
             exit 1
         fi
         local artifact
@@ -1476,25 +1476,16 @@ put_provisioner() {
         build_dir="$(mktemp -d)"
         if ! curl -fsSL -o "${build_dir}/${artifact}" \
             "${provisioner_repo_url}/releases/download/${provisioner_release_tag}/${artifact}"; then
-            error "$(printf "put_provisioner: failed to download %s\n" "${artifact}")"
+            error "$(printf "install_provisioner: failed to download %s\n" "${artifact}")"
             rm -rf "${build_dir}"
             exit 1
         fi
         tar -C "${build_dir}" -xf "${build_dir}/${artifact}" provisioner
         src="${build_dir}/provisioner"
     fi
-    mkdir -p "$(dirname "${dest}")"
-    install -m 0755 "${src}" "${dest}"
+    mkdir -p "${mnt_path}/usr/local/bin"
+    install -m 0755 "${src}" "${mnt_path}/usr/local/bin/provisioner"
     [ -z "${build_dir}" ] || rm -rf "${build_dir}"
-}
-
-install_provisioner() {
-    local mnt_path
-    mnt_path="${1}"
-    local target_arch
-    target_arch="${2}"
-
-    put_provisioner "${target_arch}" "${mnt_path}/usr/local/bin/provisioner"
 }
 
 install_mdns_discover() {
@@ -5662,8 +5653,7 @@ openwrt_build() {
         cp -RL openwrt-config/files-"$flavour" files
     fi
 
-    # Package feeds, plus openwrt-config's own (provisioner, mdns-discover).
-    # Their packages land in the build's signed apk repository
+    # Package feeds, plus openwrt-config's own (provisioner, mdns-discover)
     awk 1 feeds.conf.default >feeds.conf
     printf 'src-link openwrt_config %s/openwrt-config/feed\n' "${PWD}" >>feeds.conf
     ./scripts/feeds update -a
@@ -5682,31 +5672,7 @@ openwrt_build() {
     # to list what differs from the defaults.
     make defconfig
 
-    # The provisioning endpoint: routers whose overlay runs
-    # provisioner fetch-profiles need provisioner, which also serves as
-    # provisioner router
-    if [ -f files/etc/init.d/fetch-profiles ]; then
-        local go_arch
-        go_arch="$(openwrt_go_arch .config)" || exit 1
-        put_provisioner "${go_arch}" files/usr/sbin/provisioner
-    fi
-
     make V=s
-}
-
-openwrt_go_arch() {
-    local arch
-    arch="$(sed -n 's/^CONFIG_ARCH="\(.*\)"$/\1/p' "${1}")"
-    case "${arch}" in
-    mips) echo mips ;;
-    mipsel) echo mipsle ;;
-    aarch64) echo arm64 ;;
-    x86_64) echo amd64 ;;
-    *)
-        error "$(printf "openwrt_go_arch: no Go architecture for %s\n" "${arch}")"
-        exit 1
-        ;;
-    esac
 }
 
 install_file() {
@@ -6222,10 +6188,12 @@ gentoo_install_stage4_binpkgs() {
 
     info "$(printf "Gentoo: Installing Portage config\n")"
     git_fresh_clone gentoo-config "${gentoo_config_url}"
-    mkdir -p "${mnt_path}/etc/portage/package.use" "${mnt_path}/etc/portage/package.unmask"
+    mkdir -p "${mnt_path}/etc/portage/package.use" "${mnt_path}/etc/portage/package.unmask" \
+        "${mnt_path}/etc/portage/package.mask"
     cp gentoo-config/make.conf "${mnt_path}/etc/portage/"
     cp gentoo-config/package.use "${mnt_path}/etc/portage/package.use/"
     cp gentoo-config/package.unmask/* "${mnt_path}/etc/portage/package.unmask/"
+    cp gentoo-config/package.mask/* "${mnt_path}/etc/portage/package.mask/"
     cp gentoo-config/package.accept_keywords "${mnt_path}/etc/portage/package.accept_keywords/"
     cp -r gentoo-config/sets "${mnt_path}/etc/portage/sets"
     cp -r gentoo-config/env "${mnt_path}/etc/portage/env"
