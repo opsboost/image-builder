@@ -1189,6 +1189,30 @@ EOF
     ln -s -f "../wg-up.service" "${path}/role-wg.target.wants/wg-up.service"
 }
 
+# A rootfs with libvirt shuts its guests down with the host and restores them
+# at boot through libvirt-guests. Guests are shut down, not suspended: A
+# restored guest's clock lags, which breaks Kubernetes nodes. The script sets
+# its defaults before reading libvirt-guests.conf, so Environment= in a unit
+# drop-in would not win
+enable_libvirt_guests() {
+    local mnt_path
+    mnt_path="${1}"
+    local conf
+    conf="${mnt_path}/etc/libvirt/libvirt-guests.conf"
+
+    if [ ! -f "${mnt_path}/usr/lib/systemd/system/libvirt-guests.service" ]; then
+        debug "enable_libvirt_guests: no libvirt in rootfs, skipping"
+        return 0
+    fi
+    if [ ! -e "${conf}" ]; then
+        mkdir -p "$(dirname "${conf}")"
+        printf 'ON_SHUTDOWN=shutdown\n' >"${conf}"
+    fi
+    mkdir -p "${mnt_path}/etc/systemd/system/multi-user.target.wants"
+    ln -s -f /usr/lib/systemd/system/libvirt-guests.service \
+        "${mnt_path}/etc/systemd/system/multi-user.target.wants/libvirt-guests.service"
+}
+
 # The k8s-master and k8s-client roles, for a rootfs with kubeadm. Provisioning
 # leaves the cluster in /etc/provision/k8s.conf and a master's shared PKI in
 # /etc/provision/k8s-pki. Every node keeps the control-plane endpoint's name
@@ -1214,6 +1238,8 @@ write_k8s_roles() {
 
     install_services "${mnt_path}" var/lib/extensions/k8s \
         etc/systemd/system/systemd-sysext.service.d/start-default.conf
+    mkdir -p "${mnt_path}/usr/lib/modules" \
+        "${mnt_path}/usr/libexec/kubernetes/kubelet-plugins/volume/exec"
     mkdir -p "${path}/sysinit.target.wants"
     ln -s -f /usr/lib/systemd/system/systemd-sysext.service \
         "${path}/sysinit.target.wants/systemd-sysext.service"
@@ -5636,7 +5662,10 @@ openwrt_build() {
         cp -RL openwrt-config/files-"$flavour" files
     fi
 
-    # Package feeds
+    # Package feeds, plus openwrt-config's own (provisioner, mdns-discover).
+    # Their packages land in the build's signed apk repository
+    awk 1 feeds.conf.default >feeds.conf
+    printf 'src-link openwrt_config %s/openwrt-config/feed\n' "${PWD}" >>feeds.conf
     ./scripts/feeds update -a
     ./scripts/feeds install -a
     mv openwrt-config/openwrt-config-"$flavour" .config
@@ -6587,6 +6616,7 @@ provision() {
         install_mdns_discover "${mnt_path}" "${target_arch}"
         write_k8s_roles "${mnt_path}"
         install_cilium_cli "${mnt_path}" "${target_arch}"
+        enable_libvirt_guests "${mnt_path}"
     else
         debug "no systemd in rootfs: skipping first-boot provisioning and swapfile"
     fi
