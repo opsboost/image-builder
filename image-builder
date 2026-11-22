@@ -3444,7 +3444,8 @@ create_disk() {
     disk_size_mib="$(composition_disk_size_mib)"
 
     info "$(printf "Creating disk file %s (%s MiB)..\n" "${file_disk}" "${disk_size_mib}")"
-    dd if=/dev/zero of="${file_disk}" bs=1M count="${disk_size_mib}" status=progress
+    rm -f "${file_disk}"
+    truncate -s "${disk_size_mib}M" "${file_disk}"
 
     case "$os" in
     ubuntu | fedora)
