@@ -91,7 +91,7 @@ freebsd_ci_root_password="moonshine"
 # Initial password hash shared by root and the image user for first login. A
 # known default, not a secret, change it per fleet
 # shellcheck disable=SC2016 # literal crypt hash, must not expand
-default_password_hash='$6$I9Q9AyTL$Z76H7wD8mT9JAyrp/vaYyFwyA5wRVN0tze8pvM.MqScC7BBm2PU7pLL0h5nSxueqUpYAlZTox4Ag2Dp5vchjJ0'
+default_password_hash='$6$IkjOGqFHdt6p0ErG$Th2W6rgmtv3mbEu6xoWkV3N29FWT49HgpemJrGzkHv1qmWUZ7n0RC1Kz106wxvm7.RC8SopMbBwlzm0YQ44Uz.'
 
 # NomadBSD
 # Upstream publishes amd64, i386 and mac only - there is no arm64 build,
@@ -155,6 +155,10 @@ linux_cmdline_console() {
         ;;
     gentoo-sway-rockpro64)
         echo "console=tty0 console=ttyS2,115200n8"
+        return
+        ;;
+    gentoo-sway-orangepi5-ultra)
+        echo "console=tty0 console=ttyS2,1500000n8"
         return
         ;;
     esac
@@ -485,7 +489,7 @@ download() {
     local url
     url="${1}"
     local path
-    path="${2}"
+    path="${2:-.}"
     local retries
     retries="${3:-1}"
     local attempt
@@ -1208,7 +1212,8 @@ write_k8s_roles() {
         exit 1
     fi
 
-    install_services "${mnt_path}" var/lib/extensions/k8s
+    install_services "${mnt_path}" var/lib/extensions/k8s \
+        etc/systemd/system/systemd-sysext.service.d/start-default.conf
     mkdir -p "${path}/sysinit.target.wants"
     ln -s -f /usr/lib/systemd/system/systemd-sysext.service \
         "${path}/sysinit.target.wants/systemd-sysext.service"
@@ -2088,7 +2093,8 @@ gentoo_hardware_kernels() {
         ;;
     arm64 | aarch64)
         printf '%s\n' "pine64 Image-pine64 dtb-pine64" \
-            "rockpro64 Image-rockpro64 dtb-rockpro64"
+            "rockpro64 Image-rockpro64 dtb-rockpro64" \
+            "orangepi5-ultra Image-orangepi5-ultra dtb-orangepi5-ultra"
         ;;
     esac
 }
@@ -2412,17 +2418,19 @@ composition_load() {
     local kernel_src
 
     case "$build_target" in
-    gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64)
+    gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra)
         local target_flavour
         target_flavour=${build_target#*gentoo-}
         target_flavour=${target_flavour%-pine64}
         target_flavour=${target_flavour%-rockpro64}
+        target_flavour=${target_flavour%-orangepi5-ultra}
 
         # The board variants share the sway rootfs and differ only in the
         # kernel: real hardware has no virtio, so the virt kernel is no use,
         # and each board needs its own DRM and display drivers. The rootfs
-        # carries lima and panfrost together (see package.use.hwaccel), so one
-        # sway rootfs serves both boards
+        # carries lima and panfrost together (see package.use.hwaccel), Mesa's
+        # panfrost also drives the RK3588's Mali-G610, so one sway rootfs
+        # serves every board
         local dtb_file
         dtb_file=""
         case "${build_target}" in
@@ -2433,6 +2441,10 @@ composition_load() {
         gentoo-sway-rockpro64)
             kernel_file="Image-rockpro64"
             dtb_file="dtb-rockpro64"
+            ;;
+        gentoo-sway-orangepi5-ultra)
+            kernel_file="Image-orangepi5-ultra"
+            dtb_file="dtb-orangepi5-ultra"
             ;;
         *)
             kernel_file="$(kernel_file_for_arch "${target_arch}")"
@@ -4543,7 +4555,9 @@ podman_install() {
         sudo apt update -y
         # Prepare for cross-builds with --platform if we are on amd64
         if [ "amd64" = "$(sys_arch)" ]; then
-            sudo apt install -y podman qemu-user-static binfmt-support
+            # Ubuntu 26.04 has qemu-user-static only as a virtual package
+            sudo apt install -y podman qemu-user-static binfmt-support ||
+                sudo apt install -y podman qemu-user-binfmt binfmt-support
             sudo docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
         fi
         ;;
@@ -4585,7 +4599,7 @@ board_arch() {
     rpi0 | rpi0w | rpi1) echo "armhf" ;;
     rpi2) echo "armv7" ;;
     rpi02w | rpi3 | rpi4 | rpi5) echo "arm64" ;;
-    pine64 | rockpro64) echo "arm64" ;;
+    pine64 | rockpro64 | orangepi5-ultra) echo "arm64" ;;
     x230) echo "amd64" ;;
     *) echo "" ;;
     esac
@@ -4604,19 +4618,20 @@ board_boot_method() {
     esac
 }
 
-# The board a target names, if it names one
+# The board a target names, if it names one. A board name may have a dash
+# of its own, orangepi5-ultra, so the last two words are tried first
 target_board() {
     local build_target
     build_target="${1}"
 
     local board
-    board="${build_target##*-}"
-
-    if [ -n "$(board_arch "${board}")" ]; then
-        echo "${board}"
-    else
-        echo ""
-    fi
+    for board in "${build_target#"${build_target%-*-*}"-}" "${build_target##*-}"; do
+        if [ -n "$(board_arch "${board}")" ]; then
+            echo "${board}"
+            return
+        fi
+    done
+    echo ""
 }
 
 # The flavour a target names, with its distribution prefix and any board
@@ -7605,7 +7620,7 @@ show_usage() {
     printf "                    freebsd |\n"
     printf "                    gentoo-containeros | gentoo-k8s | gentoo-sway |\n"
     printf "                    gentoo-sway-pine64 | gentoo-sway-rockpro64 |\n"
-    printf "                    gentoo-sway-virt |\n"
+    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-virt |\n"
     printf "                    gentoo-stage3 | linux-kernel | nanobsd |\n"
     printf "                    nomadbsd | openwrt | u-root\n"
     printf "\n"
@@ -7614,11 +7629,13 @@ show_usage() {
     printf "                    containeros-virt | freebsd |\n"
     printf "                    gentoo-containeros | gentoo-k8s | gentoo-sway |\n"
     printf "                    gentoo-sway-pine64 | gentoo-sway-rockpro64 |\n"
-    printf "                    gentoo-sway-virt | nomadbsd\n"
+    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-virt |\n"
+    printf "                    nomadbsd\n"
     printf "\n"
     printf "  ARCH              amd64, arm64, armv7 or armhf\n"
     printf "  BOARD             rpi0 | rpi0w | rpi1 | rpi2 | rpi02w | rpi3 |\n"
-    printf "                    rpi4 | rpi5 | pine64 | rockpro64 | x230\n"
+    printf "                    rpi4 | rpi5 | pine64 | rockpro64 |\n"
+    printf "                    orangepi5-ultra | x230\n"
     printf "                    A board pins the architecture it can run\n"
     printf "  CA_CERT           A PEM certificate provisioner fetch verifies the\n"
     printf "                    provisioning host against, defaults to\n"
@@ -7842,7 +7859,7 @@ main() {
             build_gentoo_stage4 "$target_flavour" "$target_arch"
             return
             ;;
-        gentoo-sway-pine64 | gentoo-sway-rockpro64)
+        gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra)
             local target_flavour
             target_flavour="$(target_flavour_of "${build_target}" "gentoo-")"
             # The board is hardware, not an architecture choice
@@ -7876,7 +7893,7 @@ main() {
                 rockpro64)
                     target_arch="arm64"
                     ;;
-                virt-arm64 | rpi3 | rpi4 | m2-pro)
+                virt-arm64 | rpi3 | rpi4 | m2-pro | orangepi5-ultra)
                     target_arch="arm64"
                     ;;
                 beaglebone-black | rpi1 | rpi2)
@@ -8040,7 +8057,7 @@ main() {
             #                "${ansible_roles}"
             exit 0
             ;;
-        gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | containeros-virt | nomadbsd | 9front)
+        gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra | containeros-virt | nomadbsd | 9front)
             # download_miss/gentoo_fetch_stage3 (called below) expect a
             # "path" in scope to fetch into
             local path
@@ -8056,9 +8073,10 @@ main() {
             composition_show
 
             # Allwinner only: its SPL lands at byte 8192, inside the default
-            # GPT partition array. The RK3399 on a rockpro64 loads its
-            # idbloader from sector 64 (byte 32768), which is clear of the
-            # array already, so that board needs no shrink
+            # GPT partition array. The RK3399 on a rockpro64 and the RK3588
+            # on an orangepi5-ultra load their idbloader from sector 64 (byte
+            # 32768), which is clear of the array already, so those boards
+            # need no shrink
             local reduce_gpt_table
             if [ "gentoo-sway-pine64" = "${build_target}" ]; then
                 reduce_gpt_table="1"
@@ -8140,7 +8158,7 @@ main() {
             printf "  One of: 9front, alma, alpine-containeros, alpine-sway,\n"
             printf "          containeros-virt, freebsd, gentoo-containeros,\n"
             printf "          gentoo-k8s, gentoo-sway, gentoo-sway-pine64,\n"
-            printf "          gentoo-sway-rockpro64,\n"
+            printf "          gentoo-sway-rockpro64, gentoo-sway-orangepi5-ultra,\n"
             printf "          gentoo-sway-virt, nomadbsd\n"
             show_usage
             exit 1
