@@ -153,12 +153,8 @@ linux_cmdline_console() {
         echo "console=tty0 console=ttyS0,115200n8"
         return
         ;;
-    gentoo-sway-rockpro64)
+    gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra)
         echo "console=tty0 console=ttyS2,115200n8"
-        return
-        ;;
-    gentoo-sway-orangepi5-ultra)
-        echo "console=tty0 console=ttyS2,1500000n8"
         return
         ;;
     esac
@@ -6205,6 +6201,9 @@ gentoo_install_stage4_binpkgs() {
         mkdir -p "${mnt_path}/etc/portage/package.env"
         cp gentoo-config/package.env.arm64 \
             "${mnt_path}/etc/portage/package.env/cortex-a53-errata"
+        # graphene with NEON, see gentoo-config/profile.arm64
+        mkdir -p "${mnt_path}/etc/portage/profile"
+        cp -r gentoo-config/profile.arm64/. "${mnt_path}/etc/portage/profile/"
         ;;
     esac
 
