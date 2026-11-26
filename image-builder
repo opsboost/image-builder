@@ -81,6 +81,7 @@ alpine_arch="${ALPINE_ARCH:-aarch64}"
 gentoo_stage4_repo_url="https://github.com/bbusse/gentoo-build/releases/download"
 gentoo_config_url="https://github.com/bbusse/gentoo-config"
 gentoo_build_container_url="https://github.com/bbusse/gentoo-build"
+gentoo_stage4_registry="ghcr.io/bbusse"
 
 # FreeBSD
 freebsd_source_url="https://github.com/freebsd/freebsd-src"
@@ -5439,6 +5440,28 @@ gentoo_fetch_stage3() {
     rm -f "${digest}"
 }
 
+# Copy the binpkgs of the last published stage4 of this flavour to
+# binpkgs-seed, so packages that did not change install from them instead of
+# building again (see gentoo-build/emerge.sh). GENTOO_STAGE4_SEED=none
+# builds everything from source
+gentoo_stage4_seed() {
+    local image
+    image="${GENTOO_STAGE4_SEED:-${gentoo_stage4_registry}/gentoo-stage4-$1-$2:latest}"
+    local platform
+    platform="$3"
+    local ctr
+
+    if [ "none" = "$image" ] || ! podman pull --platform="$platform" "$image"; then
+        info "$(printf "Gentoo: No binpkgs to seed from: %s" "$image")"
+        return 0
+    fi
+
+    ctr=$(podman create --platform="$platform" "$image")
+    podman cp "${ctr}:/var/cache/binpkgs/." binpkgs-seed/
+    podman rm "$ctr"
+    podman rmi "$image"
+}
+
 # We also use this in a github-action
 build_gentoo_stage4() {
     local target_flavour
@@ -5468,7 +5491,9 @@ build_gentoo_stage4() {
 
     git_fresh_clone gentoo-build --branch "${GENTOO_BUILD_REF:-main}" "${gentoo_build_container_url}"
     cd gentoo-build
-    mkdir output
+    mkdir output binpkgs-seed
+
+    gentoo_stage4_seed "$target_flavour" "$target_arch" "$platform"
 
     info "podman: Building ${target_flavour} for ${platform}"
 
@@ -5478,6 +5503,7 @@ build_gentoo_stage4() {
         --build-arg TARGET_FLAVOUR="$target_flavour" \
         --build-arg GENTOO_OVERLAYS="${GENTOO_OVERLAYS}" \
         -v "${PWD}"/output:/output \
+        -v "${PWD}"/binpkgs-seed:/var/cache/binpkgs-seed:ro \
         -t gentoo-stage4-"$target_flavour-$target_arch" \
         -f Containerfile
 }
