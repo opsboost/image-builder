@@ -266,7 +266,8 @@ provisioner_repo_url="https://github.com/bbusse/provisioner"
 provisioner_release_tag="${PROVISIONER_RELEASE_TAG:-latest}"
 provisioner_bin_dir="${PROVISIONER_BIN_DIR:-}"
 
-# mdns-discover
+# mdns-discover: systemd images keep the one their packages installed, or
+# else get the release
 mdns_discover_repo_url="https://github.com/bbusse/mdns-discover"
 mdns_discover_release_tag="ci_79f912d_8"
 
@@ -1494,6 +1495,8 @@ install_mdns_discover() {
     mnt_path="${1}"
     local target_arch
     target_arch="${2}"
+
+    [ -x "${mnt_path}/usr/bin/mdns-discover" ] && return 0
 
     local artifact
     artifact="mdns-discover-linux-${target_arch}-${mdns_discover_release_tag}.tar.xz"

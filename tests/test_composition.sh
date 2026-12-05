@@ -3091,3 +3091,18 @@ test_provisioner_comes_from_the_bin_dir() {
 
     rm -rf "${d}"
 }
+
+test_mdns_discover_a_package_installed_is_kept() {
+    local d
+    d="$(mktemp -d)"
+    mkdir -p "${d}/usr/bin"
+    printf '#!/bin/sh\n' >"${d}/usr/bin/mdns-discover"
+    chmod +x "${d}/usr/bin/mdns-discover"
+
+    mdns_discover_repo_url="file:///nonexistent"
+    install_mdns_discover "${d}" arm64
+    assert_equals 0 "$?" "no release download"
+    assert_fails "test -e ${d}/usr/local/bin/mdns-discover" "and no second one next to it"
+
+    rm -rf "${d}"
+}
