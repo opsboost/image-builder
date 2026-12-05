@@ -754,8 +754,8 @@ write_dma_heap_udev_rule() {
         >"${mnt_path}/etc/udev/rules.d/60-dma-heap.rules"
 }
 
-# A kernel with vkms gives sway a phantom Virtual-1 output and a second
-# desktop to render every frame. No-op once vkms is out of the kernel
+# QEMU's EDID prefers the host display's refresh, 120 Hz on a Mac, and
+# virtio-gpu refuses that mode
 write_sway_dropins() {
     local mnt_path
     mnt_path="${1}"
@@ -763,7 +763,9 @@ write_sway_dropins() {
     board="${2}"
 
     mkdir -p "${mnt_path}/etc/sway/config.d"
-    printf 'output Virtual-1 disable\n' >"${mnt_path}/etc/sway/config.d/no-virtual-output"
+    if [ -z "${board}" ]; then
+        printf 'output Virtual-1 mode 1920x1080@60Hz\n' >"${mnt_path}/etc/sway/config.d/virtual-60hz"
+    fi
     if [ "pine64" = "${board}" ]; then
         printf 'output HDMI-A-1 mode 1920x1080@50Hz\n' >"${mnt_path}/etc/sway/config.d/hdmi-50hz"
     fi

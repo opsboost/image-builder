@@ -1829,6 +1829,30 @@ test_virt_sway_keeps_tty1() {
     rm -rf "${d}"
 }
 
+test_virt_sway_asks_qemu_for_60hz() {
+    local d
+    d="$(mktemp -d)"
+
+    write_sway_dropins "${d}" ""
+
+    assert_equals "output Virtual-1 mode 1920x1080@60Hz" "$(cat "${d}/etc/sway/config.d/virtual-60hz")"
+    assert_fails "test -e ${d}/etc/sway/config.d/no-virtual-output" "Virtual-1 is QEMU's only output"
+
+    rm -rf "${d}"
+}
+
+test_board_sway_leaves_virtual_1_alone() {
+    local d
+    d="$(mktemp -d)"
+
+    write_sway_dropins "${d}" rockpro64
+
+    assert_fails "test -e ${d}/etc/sway/config.d/virtual-60hz"
+    assert_fails "test -e ${d}/etc/sway/config.d/no-virtual-output"
+
+    rm -rf "${d}"
+}
+
 set_default_boot_fixture() {
     local d
     d="${1}"
