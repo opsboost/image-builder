@@ -1703,11 +1703,86 @@ test_u_boot_image_takes_the_first_packaged_one() {
 test_u_boot_image_fails_without_a_packaged_one() {
     assert_fails "( u_boot_candidates() { echo /nonexistent/u.bin; }; UBOOT_IMAGE='' u_boot_image pine64 )" \
         "a missing U-Boot is reported rather than written as nothing"
-    assert_equals "" "$(u_boot_candidates rockpro64)" "only pine64 is written with U-Boot so far"
+    assert_equals "" "$(u_boot_candidates orangepi5-ultra)" "the orangepi5-ultra boots U-Boot from SPI"
+}
+
+test_rockpro64_u_boot_comes_from_the_packaged_idbloader() {
+    assert_matches "/usr/local/share/u-boot/u-boot-rockpro64/idbloader.img" "$(u_boot_candidates rockpro64)"
+    assert_matches "/usr/lib/u-boot/rockpro64-rk3399/idbloader.img" "$(u_boot_candidates rockpro64)"
+}
+
+test_u_boot_writes_place_each_board_s_files() {
+    assert_equals "/d/u.bin 8" "$(u_boot_writes pine64 /d/u.bin)"
+    assert_equals "/d/idbloader.img 32
+/d/u-boot.itb 8192" "$(u_boot_writes rockpro64 /d/idbloader.img)" \
+        "sectors 64 and 16384, u-boot.itb taken from next to idbloader.img"
+    assert_equals "" "$(u_boot_writes rpi4 /d/u.bin)"
 }
 
 test_install_u_boot_refuses_a_missing_image() {
-    assert_fails "( dd() { echo called; }; install_bootloader_u_boot /nonexistent/u.bin /dev/null )"
+    assert_fails "( dd() { echo called; }; install_bootloader_u_boot pine64 /nonexistent/u.bin /dev/null )"
+}
+
+test_install_u_boot_refuses_a_board_without_a_layout() {
+    local u
+    u="$(mktemp)"
+    assert_fails "( dd() { echo called; }; install_bootloader_u_boot rpi4 ${u} /dev/null )"
+    rm -f "${u}"
+}
+
+test_install_u_boot_writes_the_rockpro64_pair() {
+    local d
+    d="$(mktemp -d)"
+    touch "${d}/idbloader.img" "${d}/u-boot.itb"
+
+    local args
+    args="$(
+        dd() { echo "$*"; }
+        install_bootloader_u_boot rockpro64 "${d}/idbloader.img" /dev/sdX
+    )"
+
+    assert_matches "if=${d}/idbloader.img of=/dev/sdX bs=1024 seek=32 " "${args}"
+    assert_matches "if=${d}/u-boot.itb of=/dev/sdX bs=1024 seek=8192 " "${args}"
+
+    rm "${d}/u-boot.itb"
+    assert_fails "( dd() { echo called; }; install_bootloader_u_boot rockpro64 ${d}/idbloader.img /dev/sdX )" \
+        "nothing is written when u-boot.itb is missing"
+
+    rm -rf "${d}"
+}
+
+test_u_boot_must_end_before_the_esp() {
+    local d
+    d="$(mktemp -d)"
+    touch "${d}/idbloader.img"
+    head -c 4096 /dev/zero >"${d}/u-boot.itb"
+
+    assert "image_partition_range() { echo '32768 1048576'; }; u_boot_fits_image rockpro64 ${d}/idbloader.img x.raw" \
+        "an ESP at 16MiB clears u-boot.itb"
+    assert_fails "( image_partition_range() { echo '6144 1048576'; }; u_boot_fits_image rockpro64 ${d}/idbloader.img x.raw )" \
+        "an ESP at 3MiB would be overwritten by u-boot.itb"
+    assert "image_partition_range() { echo '6144 1048576'; }; u_boot_fits_image pine64 ${d}/idbloader.img x.raw" \
+        "the pine64 SPL ends long before 3MiB"
+    assert_fails "( image_partition_range() { return 1; }; u_boot_fits_image pine64 ${d}/idbloader.img x.raw )"
+
+    rm -rf "${d}"
+}
+
+test_rockpro64_esp_clears_u_boot() {
+    composition_load "gentoo-sway-rockpro64" "arm64"
+
+    parted() { echo "parted $*"; }
+    sgdisk() { :; }
+
+    local out
+    out="$(create_disk_parts_gpt "/tmp/test.raw")"
+
+    assert_matches "mkpart esp fat32 16MiB" "${out}" "u-boot.itb sits at 8MiB"
+
+    unset -f parted sgdisk
+
+    composition_load "gentoo-sway-pine64" "arm64"
+    assert_equals "3" "${comp_esp_start}" "other boards keep the ESP at 3MiB"
 }
 
 test_install_u_boot_writes_at_8k_and_syncs() {
@@ -1717,13 +1792,13 @@ test_install_u_boot_writes_at_8k_and_syncs() {
     local args
     args="$(
         dd() { echo "$*"; }
-        install_bootloader_u_boot "${u}" /dev/sdX
+        install_bootloader_u_boot pine64 "${u}" /dev/sdX
     )"
 
     assert_matches "of=/dev/sdX" "${args}"
     assert_matches "bs=1024 seek=8" "${args}" "the Allwinner boot ROM reads the SPL from 8 KiB"
     assert_matches "conv=notrunc,fsync" "${args}"
-    assert_fails "( dd() { return 1; }; install_bootloader_u_boot ${u} /dev/sdX )" \
+    assert_fails "( dd() { return 1; }; install_bootloader_u_boot pine64 ${u} /dev/sdX )" \
         "a failed write is reported"
 
     rm -f "${u}"

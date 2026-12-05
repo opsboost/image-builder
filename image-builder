@@ -1969,7 +1969,7 @@ create_disk_parts_gpt() {
     parted -s "${file_disk}" mkpart reserved 1MiB 2MiB
 
     local esp_start
-    esp_start=3
+    esp_start="${comp_esp_start}"
     local esp_end
     esp_end=$((esp_start + comp_esp_size))
 
@@ -2039,6 +2039,9 @@ comp_boot_type=()
 # want a fixed size rather than one derived from their slots
 comp_disk_size=""
 comp_esp_size=256
+# MiB the ESP starts at, after p1. Boards whose boot loader sits past it
+# move the ESP out of its way
+comp_esp_start=3
 
 # Destinations already copied to the ESP, so slots sharing a kernel copy
 # it once. A newline separated list rather than an associative array,
@@ -2062,6 +2065,7 @@ composition_reset() {
     comp_boot_type=()
     comp_disk_size=""
     comp_esp_size=256
+    comp_esp_start=3
     comp_default=""
     comp_default_saved=""
     esp_installed=""
@@ -2388,9 +2392,9 @@ composition_disk_size_mib() {
         return 0
     fi
 
-    # 3MiB ahead of the ESP, plus a 4MiB tail for the backup GPT
+    # The area ahead of the ESP, plus a 4MiB tail for the backup GPT
     local total
-    total=$((3 + comp_esp_size + 4))
+    total=$((comp_esp_start + comp_esp_size + 4))
 
     local i
     for i in "${!comp_name[@]}"; do
@@ -2459,6 +2463,9 @@ composition_load() {
         gentoo-sway-rockpro64)
             kernel_file="Image-rockpro64"
             dtb_file="dtb-rockpro64"
+            # The RK3399 SPL loads u-boot.itb from 8MiB, so the ESP
+            # starts at 16MiB as on Rockchip's own layout
+            comp_esp_start=16
             ;;
         gentoo-sway-orangepi5-ultra)
             kernel_file="Image-orangepi5-ultra"
@@ -3709,6 +3716,26 @@ u_boot_candidates() {
             /usr/lib/u-boot/pine64_plus/u-boot-sunxi-with-spl.bin \
             /usr/share/uboot/pine64_plus/u-boot-sunxi-with-spl.bin
         ;;
+    rockpro64)
+        printf "%s\n" \
+            /usr/local/share/u-boot/u-boot-rockpro64/idbloader.img \
+            /usr/lib/u-boot/rockpro64-rk3399/idbloader.img \
+            /usr/share/uboot/rockpro64-rk3399/idbloader.img
+        ;;
+    esac
+}
+
+# Files to write for a board's U-Boot image and the KiB offset of each.
+# The RK3399 boot ROM reads idbloader.img from sector 64, its SPL then
+# loads u-boot.itb, which sits next to it, from sector 16384
+u_boot_writes() {
+    case "${1}" in
+    pine64)
+        printf "%s 8\n" "${2}"
+        ;;
+    rockpro64)
+        printf "%s 32\n%s 8192\n" "${2}" "${2%/*}/u-boot.itb"
+        ;;
     esac
 }
 
@@ -3729,21 +3756,69 @@ u_boot_image() {
 }
 
 install_bootloader_u_boot() {
+    local board
+    board="${1}"
     local img
-    img="${1}"
+    img="${2}"
     local dev
-    dev="${2}"
+    dev="${3}"
 
-    if [ ! -f "${img}" ]; then
-        error "$(printf "U-Boot: Missing %s\n" "${img}")"
+    local writes
+    writes="$(u_boot_writes "${board}" "${img}")"
+    if [ -z "${writes}" ]; then
+        error "$(printf "U-Boot: No layout for %s\n" "${board}")"
         return 1
     fi
 
-    info "$(printf "U-Boot: Writing %s to %s\n" "${img}" "${dev}")"
-    if ! dd if="${img}" of="${dev}" bs=1024 seek=8 conv=notrunc,fsync; then
-        error "$(printf "U-Boot: Failed to write %s to %s\n" "${img}" "${dev}")"
+    local f kib
+    while read -r f kib; do
+        if [ ! -f "${f}" ]; then
+            error "$(printf "U-Boot: Missing %s\n" "${f}")"
+            return 1
+        fi
+    done <<<"${writes}"
+
+    while read -r f kib; do
+        info "$(printf "U-Boot: Writing %s to %s at %s KiB\n" "${f}" "${dev}" "${kib}")"
+        if ! dd if="${f}" of="${dev}" bs=1024 seek="${kib}" conv=notrunc,fsync; then
+            error "$(printf "U-Boot: Failed to write %s to %s\n" "${f}" "${dev}")"
+            return 1
+        fi
+    done <<<"${writes}"
+}
+
+# U-Boot must end before the image's ESP. A rockpro64 image made before its
+# ESP moved to 16MiB would have the ESP overwritten by u-boot.itb
+u_boot_fits_image() {
+    local board
+    board="${1}"
+    local u_boot
+    u_boot="${2}"
+    local img
+    img="${3}"
+
+    local range
+    if ! range="$(image_partition_range "${img}" esp)"; then
+        error "$(printf "U-Boot: Found no ESP in %s\n" "${img}")"
         return 1
     fi
+    local esp_kib
+    esp_kib=$((${range%% *} / 2))
+
+    local f kib
+    while read -r f kib; do
+        if [ ! -f "${f}" ]; then
+            error "$(printf "U-Boot: Missing %s\n" "${f}")"
+            return 1
+        fi
+        local end_kib
+        end_kib=$((kib + ($(wc -c <"${f}") + 1023) / 1024))
+        if [ "${end_kib}" -gt "${esp_kib}" ]; then
+            error "$(printf "U-Boot: %s would reach %s KiB, past the ESP at %s KiB in %s, rebuild the image\n" \
+                "${f}" "${end_kib}" "${esp_kib}" "${img}")"
+            return 1
+        fi
+    done <<<"$(u_boot_writes "${board}" "${u_boot}")"
 }
 
 install_bootctl() {
@@ -7716,8 +7791,10 @@ show_usage() {
     printf "  device NAME's from cfg-provision's certs/NAME/ (CFG_PROVISION,\n"
     printf "  default ../cfg-provision)\n"
     printf "\n"
-    printf "  write puts U-Boot on a pine64 card after the image, taken from\n"
-    printf "  UBOOT_IMAGE or the FreeBSD, Debian or Fedora U-Boot package\n"
+    printf "  write puts U-Boot on a pine64 or rockpro64 card after the image,\n"
+    printf "  taken from UBOOT_IMAGE or the FreeBSD, Debian or Fedora U-Boot\n"
+    printf "  package. For a rockpro64 UBOOT_IMAGE is idbloader.img, with\n"
+    printf "  u-boot.itb next to it\n"
     printf "\n"
 }
 
@@ -8104,7 +8181,8 @@ main() {
             # GPT partition array. The RK3399 on a rockpro64 and the RK3588
             # on an orangepi5-ultra load their idbloader from sector 64 (byte
             # 32768), which is clear of the array already, so those boards
-            # need no shrink
+            # need no shrink. The rockpro64 moves its ESP instead, see
+            # comp_esp_start
             local reduce_gpt_table
             if [ "gentoo-sway-pine64" = "${build_target}" ]; then
                 reduce_gpt_table="1"
@@ -8357,9 +8435,13 @@ main() {
         board="$(target_board "${img}")"
         local u_boot
         u_boot=""
-        if [ "pine64" = "${board}" ] && ! u_boot="$(u_boot_image "${board}")"; then
+        if [ -n "$(u_boot_candidates "${board}")" ] && ! u_boot="$(u_boot_image "${board}")"; then
             error "$(printf "U-Boot: Found no U-Boot for %s, set UBOOT_IMAGE or install one of:\n%s\n" \
                 "${board}" "$(u_boot_candidates "${board}")")"
+            exit 1
+        fi
+
+        if [ -n "${u_boot}" ] && ! u_boot_fits_image "${board}" "${u_boot}" "${img_path}/${img_file}"; then
             exit 1
         fi
 
@@ -8371,7 +8453,7 @@ main() {
             exit 1
         fi
 
-        if [ -n "${u_boot}" ] && ! install_bootloader_u_boot "${u_boot}" "${device}"; then
+        if [ -n "${u_boot}" ] && ! install_bootloader_u_boot "${board}" "${u_boot}" "${device}"; then
             exit 1
         fi
 
