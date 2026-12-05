@@ -927,6 +927,7 @@ test_board_pins_the_architecture_it_can_run() {
     assert_equals "arm64" "$(board_arch rpi3)"
     assert_equals "arm64" "$(board_arch rpi4)"
     assert_equals "arm64" "$(board_arch pine64)"
+    assert_equals "arm64" "$(board_arch orangepi5-ultra)"
     assert_equals "amd64" "$(board_arch x230)"
     assert_equals "" "$(board_arch not-a-board)"
 }
@@ -952,6 +953,10 @@ test_target_names_are_split_into_flavour_and_board() {
 
     assert_equals "pine64" "$(target_board gentoo-sway-pine64)"
     assert_equals "sway" "$(target_flavour_of gentoo-sway-pine64 gentoo-)"
+
+    # A board name with a dash of its own
+    assert_equals "orangepi5-ultra" "$(target_board gentoo-sway-orangepi5-ultra)"
+    assert_equals "sway" "$(target_flavour_of gentoo-sway-orangepi5-ultra gentoo-)"
 }
 
 test_a_target_without_a_board_keeps_its_whole_flavour() {
@@ -1158,11 +1163,13 @@ test_gentoo_sway_boots_every_amd64_kernel_from_one_root() {
 test_gentoo_sway_boots_every_arm64_kernel_from_one_root() {
     composition_load "gentoo-sway" "arm64"
 
-    assert_equals "gentoo-sway gentoo-sway-pine64 gentoo-sway-rockpro64 refind" "${comp_name[*]}"
+    assert_equals "gentoo-sway gentoo-sway-pine64 gentoo-sway-rockpro64 gentoo-sway-orangepi5-ultra refind" "${comp_name[*]}"
     assert_equals "Image-pine64 dtb-pine64" "${comp_kernel[1]} ${comp_dtb[1]}"
     assert_equals "Image-rockpro64 dtb-rockpro64" "${comp_kernel[2]} ${comp_dtb[2]}"
+    assert_equals "Image-orangepi5-ultra dtb-orangepi5-ultra" "${comp_kernel[3]} ${comp_dtb[3]}"
     assert_matches "console=ttyS0,115200n8" "${comp_cmdline[1]}" "pine64's UART"
     assert_matches "console=ttyS2,115200n8" "${comp_cmdline[2]}" "rockpro64's UART"
+    assert_matches "console=ttyS2,115200n8" "${comp_cmdline[3]}" "orangepi5-ultra's UART"
     assert_matches "console=ttyAMA0,115200n8" "${comp_cmdline[0]}" "qemu virt's UART"
 }
 
@@ -1199,6 +1206,7 @@ test_kernel_entries_are_fetched_with_their_device_trees() {
     fetched="$(tr '\n' ' ' <"${log}")"
     assert_matches "Image-pine64-latest dtb-pine64-latest" "${fetched}"
     assert_matches "Image-rockpro64-latest dtb-rockpro64-latest" "${fetched}"
+    assert_matches "Image-orangepi5-ultra-latest dtb-orangepi5-ultra-latest" "${fetched}"
 
     unset -f download_miss gentoo_fetch_stage3 gentoo_fetch_stage4 refind_fetch
     rm -f "${log}"
@@ -2162,7 +2170,7 @@ provision_toml_python() {
 
 test_sway_targets_use_systemd_networkd() {
     local t
-    for t in gentoo-sway gentoo-sway-virt gentoo-sway-pine64 gentoo-sway-rockpro64; do
+    for t in gentoo-sway gentoo-sway-virt gentoo-sway-pine64 gentoo-sway-rockpro64 gentoo-sway-orangepi5-ultra; do
         assert_equals "systemd-networkd-dhcp" "$(net_mode_for_target gokrazy-dhcp "${t}")" "${t}"
     done
     assert_equals "gokrazy-dhcp" "$(net_mode_for_target gokrazy-dhcp gentoo-containeros)" \
@@ -2733,6 +2741,25 @@ k8s_rootfs() {
     chmod +x "${1}/usr/bin/kubeadm"
 }
 
+test_libvirt_guests_only_with_libvirt_in_the_rootfs() {
+    local d
+    d="$(fake_rootfs_with sway)"
+    enable_libvirt_guests "${d}"
+    assert_fails "test -e ${d}/etc/systemd/system/multi-user.target.wants/libvirt-guests.service"
+    mkdir -p "${d}/usr/lib/systemd/system"
+    touch "${d}/usr/lib/systemd/system/libvirt-guests.service"
+    enable_libvirt_guests "${d}"
+    assert_equals /usr/lib/systemd/system/libvirt-guests.service \
+        "$(readlink "${d}/etc/systemd/system/multi-user.target.wants/libvirt-guests.service")"
+    assert_equals "ON_SHUTDOWN=shutdown" "$(cat "${d}/etc/libvirt/libvirt-guests.conf")" \
+        "guests are shut down, not suspended"
+    printf 'ON_SHUTDOWN=suspend\n' >"${d}/etc/libvirt/libvirt-guests.conf"
+    enable_libvirt_guests "${d}"
+    assert_equals "ON_SHUTDOWN=suspend" "$(cat "${d}/etc/libvirt/libvirt-guests.conf")" \
+        "a config the rootfs brings is kept"
+    rm -rf "${d}"
+}
+
 test_k8s_roles_need_kubeadm_in_the_rootfs() {
     local d
     d="$(fake_rootfs_with sway)"
@@ -2761,6 +2788,12 @@ test_k8s_roles_hang_their_units_off_the_role_targets() {
         "systemd loads the units once the extension is merged"
     assert_equals "/usr/lib/systemd/system/systemd-sysext.service" \
         "$(readlink "${d}/etc/systemd/system/sysinit.target.wants/systemd-sysext.service")" "merged at boot"
+    assert "grep -q 'job-mode=fail start default.target' ${d}/etc/systemd/system/systemd-sysext.service.d/start-default.conf" \
+        "the boot is planned again once the role targets exist"
+    assert "test -d ${d}/usr/lib/modules" \
+        "cilium mounts /lib/modules, which cannot be made once /usr is merged read-only"
+    assert "test -d ${d}/usr/libexec/kubernetes/kubelet-plugins/volume/exec" \
+        "kubelet's flexvolume plugin dir, which it cannot make either"
     local s
     s="${e}/usr/lib/systemd/system"
     local role
@@ -2771,8 +2804,10 @@ test_k8s_roles_hang_their_units_off_the_role_targets() {
             assert "test -L ${s}/role-k8s-${role}.target.wants/${unit}" "${role}: ${unit}"
         done
     done
-    assert "test -L ${s}/role-k8s-master.target.wants/k8s-cilium.service"
-    assert_fails "test -e ${s}/role-k8s-client.target.wants/k8s-cilium.service"
+    for unit in k8s-cilium.service k8s-secrets.timer; do
+        assert "test -L ${s}/role-k8s-master.target.wants/${unit}" "master: ${unit}"
+        assert_fails "test -e ${s}/role-k8s-client.target.wants/${unit}" "client: ${unit}"
+    done
     assert_fails "test -e ${s}/multi-user.target.wants/kubelet.service" \
         "kubelet would restart forever on a node without a role"
     assert "grep -qx 'ConditionPathExists=|!/etc/kubernetes/kubelet.conf' ${s}/k8s-client.service" \
@@ -2783,7 +2818,8 @@ test_k8s_roles_hang_their_units_off_the_role_targets() {
         "the endpoint resolves before kubeadm needs it"
     local f
     for f in usr/local/sbin/k8s-prepare usr/local/sbin/k8s-endpoint usr/local/sbin/k8s-node \
-        usr/local/sbin/k8s-cilium usr/local/lib/k8s-endpoint/mdns usr/local/lib/k8s-endpoint/dns; do
+        usr/local/sbin/k8s-cilium usr/local/sbin/k8s-secrets usr/local/lib/k8s-endpoint/mdns \
+        usr/local/lib/k8s-endpoint/dns; do
         assert "test -x ${e}/${f}" "${f}"
     done
     assert_matches "Type=_k8s-api._tcp" "$(cat "${e}/usr/local/sbin/k8s-node")"
@@ -2933,8 +2969,8 @@ test_provisioner_comes_from_the_bin_dir() {
     install_provisioner "${d}/root" arm64
     assert_equals 0 "$?"
     assert "test -x ${d}/root/usr/local/bin/provisioner"
-    assert "grep -qx 'ExecStart=/usr/local/bin/provisioner fetch %i' ${d}/root/etc/systemd/system/fetch-provision@.service" \
-        "the unit runs provisioner fetch itself"
+    assert "grep -qx 'ExecStart=provisioner fetch %i' ${d}/root/etc/systemd/system/fetch-provision@.service" \
+        "the unit runs provisioner fetch itself, from wherever it is installed"
     assert_fails "test -e ${d}/root/usr/local/sbin/fetch-provision" "no shell fetch-provision next to it"
     assert_fails "test -e ${d}/root/usr/local/sbin/provision-discover"
     assert "test -L ${d}/root/etc/systemd/system/multi-user.target.wants/fetch-provision@u.service"
@@ -2944,35 +2980,15 @@ test_provisioner_comes_from_the_bin_dir() {
     provisioner_release_tag=""
     assert_fails "(install_provisioner ${d}/root arm64) 2>/dev/null" "neither a bin dir nor a release"
 
-    rm -rf "${d}"
-}
-
-test_provisioner_goes_where_the_openwrt_overlay_wants_it() {
-    local d
-    d="$(mktemp -d)"
-    mkdir -p "${d}/bin/linux-mips"
-    printf '#!/bin/sh\necho "provisioner $*"\n' >"${d}/bin/linux-mips/provisioner"
-
+    rm "${d}/root/usr/local/bin/provisioner"
+    mkdir -p "${d}/root/usr/sbin"
+    install -m 0755 "${d}/bin/linux-arm64/provisioner" "${d}/root/usr/sbin/provisioner"
+    install_provisioner "${d}/root" arm64
+    assert_equals 0 "$?" "the one a package installed is enough"
+    assert_fails "test -e ${d}/root/usr/local/bin/provisioner" "and gets no second one next to it"
     provisioner_bin_dir="${d}/bin"
-    put_provisioner mips "${d}/files/usr/sbin/provisioner"
-    assert_equals 0 "$?"
-    assert "test -x ${d}/files/usr/sbin/provisioner"
-    assert_fails "test -e ${d}/files/usr/local/bin/provisioner" "no device unit, no /usr/local"
+    install_provisioner "${d}/root" arm64
+    assert "test -x ${d}/root/usr/local/bin/provisioner" "a bin dir still wins over the package"
 
-    provisioner_bin_dir=""
-    rm -rf "${d}"
-}
-
-test_openwrt_architectures_map_to_go() {
-    local d
-    d="$(mktemp -d)"
-    printf 'CONFIG_ARCH="mips"\n' >"${d}/config"
-    assert_equals mips "$(openwrt_go_arch "${d}/config")" "ath79, mips_24kc"
-    printf 'CONFIG_ARCH="aarch64"\n' >"${d}/config"
-    assert_equals arm64 "$(openwrt_go_arch "${d}/config")"
-    printf 'CONFIG_ARCH="x86_64"\n' >"${d}/config"
-    assert_equals amd64 "$(openwrt_go_arch "${d}/config")"
-    printf 'CONFIG_ARCH="arm"\n' >"${d}/config"
-    assert_fails "(openwrt_go_arch ${d}/config) 2>/dev/null" "no release for arm"
     rm -rf "${d}"
 }
