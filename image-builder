@@ -259,9 +259,9 @@ gokrazy_dhcp_repo_url="https://github.com/bbusse/gokrazy-dhcp"
 gokrazy_dhcp_release_tag="ci_c150ed5_2"
 
 # provisioner: systemd images get it from PROVISIONER_BIN_DIR (linux-<arch>/
-# or flat) or else from the release PROVISIONER_RELEASE_TAG, and
-# fetch-provision@.service runs provisioner fetch. OpenWrt builds it as a
-# package from openwrt-config's feed
+# or flat), or else keep the one their packages installed, or else get the
+# release PROVISIONER_RELEASE_TAG, and fetch-provision@.service runs
+# provisioner fetch. OpenWrt builds it as a package from openwrt-config's feed
 provisioner_repo_url="https://github.com/bbusse/provisioner"
 provisioner_release_tag="${PROVISIONER_RELEASE_TAG:-latest}"
 provisioner_bin_dir="${PROVISIONER_BIN_DIR:-}"
@@ -1463,6 +1463,8 @@ install_provisioner() {
             error "$(printf "install_provisioner: no provisioner for %s in %s\n" "${target_arch}" "${provisioner_bin_dir}")"
             exit 1
         fi
+    elif [ -x "${mnt_path}/usr/sbin/provisioner" ]; then
+        return 0
     else
         if [ -z "${provisioner_release_tag}" ]; then
             error "$(printf "install_provisioner: set PROVISIONER_BIN_DIR or PROVISIONER_RELEASE_TAG\n")"
