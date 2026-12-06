@@ -834,20 +834,31 @@ enable_spotifyd() {
         "${mnt_path}/etc/systemd/user/default.target.wants/spotifyd.service"
 }
 
-# AirPlay receiver, mirroring and audio, as a user service in the sway
-# session, uxplay ships no usable unit. Wanted by sway-session.target, so it
-# starts with the compositor's WAYLAND_DISPLAY imported and stops when sway
-# exits. shairport-sync stays installed but unstarted, uxplay covers audio
+# AirPlay receiver as user services, uxplay ships no usable unit. The audio
+# only one runs off default.target, pipewire is up there through lingering.
+# With sway the mirroring one is wanted by sway-session.target, so it starts
+# with the compositor's WAYLAND_DISPLAY imported. The two conflict: the
+# mirroring one takes over when sway starts and hands back when it stops.
+# shairport-sync stays installed but unstarted
 enable_uxplay() {
     local mnt_path
     mnt_path="${1}"
+    local units
+    units="${mnt_path}/etc/systemd/user"
 
     [ -x "${mnt_path}/usr/bin/uxplay" ] || return 0
 
-    install_services "${mnt_path}" etc/systemd/user/uxplay.service
-    mkdir -p "${mnt_path}/etc/systemd/user/sway-session.target.wants"
-    ln -s -f /etc/systemd/user/uxplay.service \
-        "${mnt_path}/etc/systemd/user/sway-session.target.wants/uxplay.service"
+    install_services "${mnt_path}" etc/systemd/user/uxplay-headless.service
+    mkdir -p "${units}/default.target.wants"
+    ln -s -f /etc/systemd/user/uxplay-headless.service \
+        "${units}/default.target.wants/uxplay-headless.service"
+
+    if [ -x "${mnt_path}/usr/bin/sway" ]; then
+        install_services "${mnt_path}" etc/systemd/user/uxplay.service
+        mkdir -p "${units}/sway-session.target.wants"
+        ln -s -f /etc/systemd/user/uxplay.service \
+            "${units}/sway-session.target.wants/uxplay.service"
+    fi
 
     local avahi
     avahi="${mnt_path}/etc/avahi/avahi-daemon.conf"
