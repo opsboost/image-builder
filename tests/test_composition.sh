@@ -980,7 +980,8 @@ test_container_platform_covers_32_bit_arm() {
     assert_equals "linux/arm/v7" "$(container_platform armv7)"
     assert_equals "linux/arm/v6" "$(container_platform armhf)"
     assert_equals "linux/arm64" "$(container_platform arm64)"
-    assert_equals "" "$(container_platform riscv64)"
+    assert_equals "linux/riscv64" "$(container_platform riscv64)"
+    assert_equals "" "$(container_platform mips)"
 }
 
 test_no_kernel_is_published_for_32_bit_arm() {
