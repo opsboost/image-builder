@@ -76,7 +76,9 @@ alpine_arch="${ALPINE_ARCH:-aarch64}"
 
 # Gentoo
 gentoo_config_url="https://github.com/bbusse/gentoo-config"
-gentoo_build_container_url="https://github.com/bbusse/gentoo-build"
+# The stage4 builds from this clone of gentoo-build. CI sets it to the
+# repository of the run, so each forge builds its own gentoo-build
+gentoo_build_container_url="${GENTOO_BUILD_URL:-https://github.com/bbusse/gentoo-build}"
 # Where gentoo-build pushes its images: gentoo-stage3-ARCH holds our own
 # stage3, gentoo-stage4-FLAVOUR-ARCH a flavour's binpkgs. riscv64 builds
 # on the Forgejo instance and pushes there, GENTOO_REGISTRY=git.e2m.io/mue
