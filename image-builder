@@ -75,13 +75,12 @@ alpine_csum_url="${alpine_repo_url}/${alpine_version}/${alpine_csum_file}"
 alpine_arch="${ALPINE_ARCH:-aarch64}"
 
 # Gentoo
-# gentoo_stage3_file/url are resolved at fetch time from the "latest-stage3"
-# manifest (see gentoo_fetch_stage3) - Gentoo mirrors prune older snapshots,
-# so a hardcoded version 404s within a few months.
-gentoo_stage4_repo_url="https://github.com/bbusse/gentoo-build/releases/download"
 gentoo_config_url="https://github.com/bbusse/gentoo-config"
 gentoo_build_container_url="https://github.com/bbusse/gentoo-build"
-gentoo_stage4_registry="ghcr.io/bbusse"
+# Where gentoo-build pushes its images: gentoo-stage3-ARCH holds our own
+# stage3, gentoo-stage4-FLAVOUR-ARCH a flavour's binpkgs. riscv64 builds
+# on the Forgejo instance and pushes there, GENTOO_REGISTRY=git.e2m.io/mue
+gentoo_registry="${GENTOO_REGISTRY:-ghcr.io/bbusse}"
 
 # FreeBSD
 freebsd_source_url="https://github.com/freebsd/freebsd-src"
@@ -174,7 +173,7 @@ net_mode_for_target() {
     build_target="${2}"
 
     case "${build_target}" in
-    gentoo-k8s | gentoo-sway | gentoo-sway-*)
+    gentoo-k8s | gentoo-sway | gentoo-sway-* | gentoo-stage3-starpro64)
         echo "systemd-networkd-dhcp"
         return
         ;;
@@ -199,8 +198,16 @@ linux_cmdline_default() {
         root_opt="rootfstype=zfs"
     fi
 
-    printf "rw %s init=/lib/systemd/systemd enforcing=1 %s" \
+    # A plain stage3 carries no SELinux policy to enforce
+    local lsm_opt
+    lsm_opt=" enforcing=1"
+    case "${2:-}" in
+    gentoo-stage3-*) lsm_opt="" ;;
+    esac
+
+    printf "rw %s init=/lib/systemd/systemd%s %s" \
         "${root_opt}" \
+        "${lsm_opt}" \
         "$(linux_cmdline_console "${1}" "${2:-}")"
 }
 
@@ -245,8 +252,8 @@ provision_ca_cert="${PROVISION_CA_CERT:-}"
 provision_pinned_pubkey="${PROVISION_PINNED_PUBKEY:-}"
 provision_client_cert="${PROVISION_CLIENT_CERT:-}"
 provision_client_key="${PROVISION_CLIENT_KEY:-}"
-# cfg-provision's checkout, provision-add-trust takes certs/NAME/ from it
-cfg_provision="${CFG_PROVISION:-${SCRIPT_PATH}/../cfg-provision}"
+# machines-config's checkout, provision-add-trust takes certs/NAME/ from it
+cfg_provision="${CFG_PROVISION:-${SCRIPT_PATH}/../machines-config}"
 
 # cfg-services: The units and the scripts they run, at their paths in the
 # rootfs. provision clones CFG_SERVICES_REF of it
@@ -2454,12 +2461,13 @@ composition_load() {
     local kernel_src
 
     case "$build_target" in
-    gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra)
+    gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64 | gentoo-stage3-starpro64)
         local target_flavour
         target_flavour=${build_target#*gentoo-}
         target_flavour=${target_flavour%-pine64}
         target_flavour=${target_flavour%-rockpro64}
         target_flavour=${target_flavour%-orangepi5-ultra}
+        target_flavour=${target_flavour%-starpro64}
 
         # The board variants share the sway rootfs and differ only in the
         # kernel: real hardware has no virtio, so the virt kernel is no use,
@@ -2484,6 +2492,10 @@ composition_load() {
         gentoo-sway-orangepi5-ultra)
             kernel_file="Image-orangepi5-ultra"
             dtb_file="dtb-orangepi5-ultra"
+            ;;
+        gentoo-sway-starpro64 | gentoo-stage3-starpro64)
+            kernel_file="Image-starpro64"
+            dtb_file="dtb-starpro64"
             ;;
         *)
             kernel_file="$(kernel_file_for_arch "${target_arch}")"
@@ -2724,7 +2736,9 @@ composition_fetch() {
         gentoo)
             composition_fetch_kernel "${download_path}" "${i}"
             gentoo_fetch_stage3 "${target_arch}"
-            gentoo_fetch_stage4 "${comp_provider_arg[$i]}" "${target_arch}" "latest"
+            if [ "stage3" != "${comp_provider_arg[$i]}" ]; then
+                gentoo_fetch_stage4 "${comp_provider_arg[$i]}" "${target_arch}" "latest"
+            fi
             ;;
         nomadbsd)
             nomadbsd_fetch "${download_path}" "${comp_provider_arg[$i]}"
@@ -3910,6 +3924,21 @@ install_bootloader_efi() {
     printf "Creating esp content at path %s..\n" "${mnt_path}"
     bootctl --esp-path="${mnt_path}" install
 
+    # bootctl installs the host's own arch only, a riscv64 board takes the
+    # host's systemd-boot-efi:riscv64 build
+    if [ "riscv64" = "${target_arch:-}" ]; then
+        local efi
+        efi="/usr/lib/systemd/boot/efi/systemd-bootriscv64.efi"
+        if [ ! -f "${efi}" ]; then
+            error "$(printf "install_bootloader_efi: Missing %s\n" "${efi}")"
+            error "On Debian or Ubuntu: dpkg --add-architecture riscv64 and install systemd-boot-efi:riscv64"
+            unmount_recursive "${mnt_path}"
+            exit 1
+        fi
+        cp "${efi}" "${mnt_path}/EFI/systemd/"
+        cp "${efi}" "${mnt_path}/EFI/BOOT/BOOTRISCV64.EFI"
+    fi
+
     # Fix random-seed permissions warnings from bootctl
     chmod 700 "${mnt_path}" || true
     if [ -d "${mnt_path}/loader" ]; then
@@ -4156,7 +4185,7 @@ provision_add_trust() {
     name="${2}"
 
     if [[ ! "${name}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
-        error "$(printf "provision_add_trust: Not a device name: %s\n" "${name}")"
+        error "$(printf "provision_add_trust: Not a machine name: %s\n" "${name}")"
         return 1
     fi
 
@@ -4694,6 +4723,8 @@ container_platform() {
         echo "linux/arm/v7"
     elif [ "armhf" = "${target_arch}" ] || [ "armv6" = "${target_arch}" ]; then
         echo "linux/arm/v6"
+    elif [ "riscv64" = "${target_arch}" ]; then
+        echo "linux/riscv64"
     else
         echo ""
     fi
@@ -4708,6 +4739,7 @@ board_arch() {
     rpi2) echo "armv7" ;;
     rpi02w | rpi3 | rpi4 | rpi5) echo "arm64" ;;
     pine64 | rockpro64 | orangepi5-ultra) echo "arm64" ;;
+    starpro64) echo "riscv64" ;;
     x230) echo "amd64" ;;
     *) echo "" ;;
     esac
@@ -5366,11 +5398,13 @@ linux_build_kernel() {
         cd ../../
 
         mv "kernel-config-${kernel_flavour}" output/linux/.config
-        # 32 bit ARM configs cross compile in their own Containerfile
+        # 32 bit ARM and RISC-V configs cross compile in their own Containerfile
         local containerfile
         containerfile="Containerfile"
         if awk '/^CONFIG_ARM=y$/ { f = 1 } END { exit !f }' output/linux/.config; then
             containerfile="Containerfile-armhf"
+        elif awk '/^CONFIG_RISCV=y$/ { f = 1 } END { exit !f }' output/linux/.config; then
+            containerfile="Containerfile-riscv64"
         fi
         podman buildx build --cap-add=SYS_PTRACE \
             --platform="${platform}" \
@@ -5465,14 +5499,10 @@ gentoo_fetch_stage4() {
     target_version="$3"
 
     gentoo_stage4_file="gentoo-stage4-${target_flavour}-${target_arch}.tar.xz"
-    gentoo_stage4_url="${gentoo_stage4_repo_url}/${target_version}/${gentoo_stage4_file}"
 
-    # A stage4 already staged here wins over the release download: CI stages
-    # the artifact from the same run, so the image is built from the
-    # packages that run produced. The release fetch below is the fallback,
-    # for local and manual builds. Preferring the local file also keeps the
-    # image off the "latest" release tag, which a separate workflow
-    # publishes and which can therefore lag the build it belongs to
+    # A stage4 already staged here wins, for local and manual builds. CI
+    # takes the tarball from the stage4 image its own run pushed and
+    # verified
     if [ -f "${path:-.}/${gentoo_stage4_file}" ]; then
         info "$(printf "gentoo: Using locally staged stage4: %s\n" \
             "${gentoo_stage4_file}")"
@@ -5481,9 +5511,11 @@ gentoo_fetch_stage4() {
 
     info "gentoo: Fetching stage4"
 
-    # "/" isn't writable by a non-root CI user; use the same destination
-    # stage3 fetches into
-    download "${gentoo_stage4_url}" "${path:-.}" "3"
+    gentoo_image_file \
+        "${gentoo_registry}/gentoo-stage4-${target_flavour}-${target_arch}:${target_version}" \
+        "${target_arch}" \
+        "/${gentoo_stage4_file}" \
+        "${path:-.}/${gentoo_stage4_file}"
 }
 
 # Build a Gentoo stage3 with catalyst
@@ -5496,41 +5528,41 @@ gentoo_fetch_stage3() {
     local target_arch
     target_arch="${1}"
 
-    local gentoo_stage3_repo_url
-    gentoo_stage3_repo_url="https://bouncer.gentoo.org/fetch/root/all/releases/${target_arch}/autobuilds/current-stage3-${target_arch}-systemd/"
-    local gentoo_stage3_manifest_file
-    gentoo_stage3_manifest_file="latest-stage3-${target_arch}-systemd.txt"
+    # Our own stage3, the one every stage4 is built on
+    gentoo_stage3_file="stage3-${target_arch}.tar.xz"
 
     info "Fetching stage3"
 
-    download "${gentoo_stage3_repo_url}/${gentoo_stage3_manifest_file}" "${path}" "3"
+    gentoo_image_file "${gentoo_registry}/gentoo-stage3-${target_arch}:latest" \
+        "${target_arch}" \
+        "/stage3.tar.xz" \
+        "${path:-.}/${gentoo_stage3_file}"
+}
 
-    local gentoo_stage3_file
-    gentoo_stage3_file=$(grep -o 'stage3-[^[:space:]]*\.tar\.xz' \
-        "${path:-.}/${gentoo_stage3_manifest_file}" | head -1)
-    local gentoo_stage3_url
-    gentoo_stage3_url="${gentoo_stage3_repo_url}/${gentoo_stage3_file}"
+# Copy one file out of an image of gentoo-build's. They are FROM scratch
+# tarball carriers, so the container is only created, never run
+gentoo_image_file() {
+    local image
+    image="${1}"
+    local platform
+    platform="$(container_platform "${2}")"
+    local src
+    src="${3}"
+    local dest
+    dest="${4}"
+    local ctr
 
-    # The release's .sha256 is a signed message, the hash sits on the
-    # line naming the file
-    download "${gentoo_stage3_url}.sha256" "${path}" "3"
-    local digest
-    digest="$(mktemp)"
-    grep "[[:space:]]${gentoo_stage3_file}\$" "${path:-.}/${gentoo_stage3_file}.sha256" >"${digest}" || true
-
-    local stage3
-    stage3="${path:-.}/${gentoo_stage3_file}"
-    if [ -f "${stage3}" ] && checksum_verify "${digest}" "${stage3}" sha256; then
-        info "$(printf "Skipping download: %s exists\n" "${gentoo_stage3_file}")"
-    else
-        download "${gentoo_stage3_url}" "${path}" "16"
-        if ! checksum_verify "${digest}" "${stage3}" sha256; then
-            error "$(printf "gentoo_fetch_stage3: %s does not match its sha256\n" "${gentoo_stage3_file}")"
-            rm -f "${digest}"
-            exit 1
-        fi
+    if ! podman pull --platform="${platform}" "${image}"; then
+        error "$(printf "gentoo: Can not pull %s\n" "${image}")"
+        exit 1
     fi
-    rm -f "${digest}"
+    ctr="$(podman create --platform="${platform}" "${image}")"
+    if ! podman cp "${ctr}:${src}" "${dest}"; then
+        podman rm "${ctr}" >/dev/null
+        error "$(printf "gentoo: %s holds no %s\n" "${image}" "${src}")"
+        exit 1
+    fi
+    podman rm "${ctr}" >/dev/null
 }
 
 # Copy the binpkgs of the last published stage4 of this flavour to
@@ -5539,7 +5571,7 @@ gentoo_fetch_stage3() {
 # builds everything from source
 gentoo_stage4_seed() {
     local image
-    image="${GENTOO_STAGE4_SEED:-${gentoo_stage4_registry}/gentoo-stage4-$1-$2:latest}"
+    image="${GENTOO_STAGE4_SEED:-${gentoo_registry}/gentoo-stage4-$1-$2:latest}"
     local platform
     platform="$3"
     local ctr
@@ -5567,7 +5599,7 @@ build_gentoo_stage4() {
 
     if [ -z "$platform" ]; then
         error "$(printf "gentoo-build: Unsupported target platform: %s\n" "${target_arch}")"
-        error "gentoo-build: target_arch must be amd64 or arm64\n"
+        error "gentoo-build: target_arch must be amd64, arm64 or riscv64\n"
         exit 1
     fi
 
@@ -5594,6 +5626,7 @@ build_gentoo_stage4() {
         --platform="${platform}" \
         --build-arg TARGET_ARCH="$target_arch" \
         --build-arg TARGET_FLAVOUR="$target_flavour" \
+        --build-arg STAGE3_IMAGE="${gentoo_registry}/gentoo-stage3-${target_arch}:latest" \
         --build-arg GENTOO_OVERLAYS="${GENTOO_OVERLAYS}" \
         -v "${PWD}"/output:/output \
         -v "${PWD}"/binpkgs-seed:/var/cache/binpkgs-seed:ro \
@@ -6192,7 +6225,7 @@ install_rootfs() {
     rootfs_mount "${rootfs_dev}" "${mnt_path}" "${fs_type}"
 
     printf "Extracting stage3 to root in %s\n" "${mnt_path}"
-    tar xpf stage3-*.tar.xz --xattrs-include='*.*' --numeric-owner --directory "${mnt_path}"
+    tar xpf "${path:-.}/${gentoo_stage3_file}" --xattrs-include='*.*' --numeric-owner --directory "${mnt_path}"
     printf "\n"
     ls "${mnt_path}"
 
@@ -7737,8 +7770,9 @@ show_usage() {
     printf "                    freebsd |\n"
     printf "                    gentoo-containeros | gentoo-k8s | gentoo-sway |\n"
     printf "                    gentoo-sway-pine64 | gentoo-sway-rockpro64 |\n"
-    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-virt |\n"
-    printf "                    gentoo-stage3 | linux-kernel | nanobsd |\n"
+    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64 |\n"
+    printf "                    gentoo-sway-virt | gentoo-stage3 | linux-kernel |\n"
+    printf "                    nanobsd |\n"
     printf "                    nomadbsd | openwrt | u-root\n"
     printf "\n"
     printf "  create TARGET     9front | alma | alpine-containeros[-BOARD] |\n"
@@ -7746,18 +7780,18 @@ show_usage() {
     printf "                    containeros-virt | freebsd |\n"
     printf "                    gentoo-containeros | gentoo-k8s | gentoo-sway |\n"
     printf "                    gentoo-sway-pine64 | gentoo-sway-rockpro64 |\n"
-    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-virt |\n"
-    printf "                    nomadbsd\n"
+    printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64 |\n"
+    printf "                    gentoo-sway-virt | gentoo-stage3-starpro64 | nomadbsd\n"
     printf "\n"
-    printf "  ARCH              amd64, arm64, armv7 or armhf\n"
+    printf "  ARCH              amd64, arm64, armv7, armhf or riscv64\n"
     printf "  BOARD             rpi0 | rpi0w | rpi1 | rpi2 | rpi02w | rpi3 |\n"
     printf "                    rpi4 | rpi5 | pine64 | rockpro64 |\n"
-    printf "                    orangepi5-ultra | x230\n"
+    printf "                    orangepi5-ultra | starpro64 | x230\n"
     printf "                    A board pins the architecture it can run\n"
     printf "  CA_CERT           A PEM certificate provisioner fetch verifies the\n"
     printf "                    provisioning host against, defaults to\n"
     printf "                    PROVISION_CA_CERT\n"
-    printf "  CLIENT_CERT       The device's PEM client certificate and its key,\n"
+    printf "  CLIENT_CERT       The machine's PEM client certificate and its key,\n"
     printf "  CLIENT_KEY        default to PROVISION_CLIENT_CERT and _KEY\n"
     printf "  DEVICE            A raw block device e.g. /dev/sdX, /dev/mmcblk0\n"
     printf "  DISK              A disk image or device, e.g. gentoo-sway-arm64.raw\n"
@@ -7796,14 +7830,14 @@ show_usage() {
     printf "  Gentoo images fetch a provisioning TOML (user, hostname, ssh keys,\n"
     printf "  WireGuard) from the provisioning host on first boot, before logins\n"
     printf "  are allowed: the first _provision._tcp service found over mDNS,\n"
-    printf "  else the default gateway, on port 8443. The device identifies\n"
+    printf "  else the default gateway, on port 8443. The machine identifies\n"
     printf "  itself with a client certificate, without one it fetches nothing.\n"
     printf "  PROVISION_CA_CERT verifies the provisioning host's certificate and\n"
     printf "  PROVISION_PINNED_PUBKEY, sha256//BASE64 pins separated by ;, its\n"
     printf "  public key. All of it goes on the ESP under /provision, by create\n"
     printf "  or later by provision-certs, or by provision-add-trust, which takes\n"
-    printf "  device NAME's from cfg-provision's certs/NAME/ (CFG_PROVISION,\n"
-    printf "  default ../cfg-provision)\n"
+    printf "  machine NAME's from machines-config's certs/NAME/ (CFG_PROVISION,\n"
+    printf "  default ../machines-config)\n"
     printf "\n"
     printf "  write puts U-Boot on a pine64 or rockpro64 card after the image,\n"
     printf "  taken from UBOOT_IMAGE or the FreeBSD, Debian or Fedora U-Boot\n"
@@ -7978,7 +8012,7 @@ main() {
             build_gentoo_stage4 "$target_flavour" "$target_arch"
             return
             ;;
-        gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra)
+        gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64)
             local target_flavour
             target_flavour="$(target_flavour_of "${build_target}" "gentoo-")"
             # The board is hardware, not an architecture choice
@@ -8012,12 +8046,16 @@ main() {
                 rockpro64)
                     target_arch="arm64"
                     ;;
-                virt-arm64 | rpi3 | rpi4 | m2-pro | orangepi5-ultra)
+                virt-arm64 | virt-xnulinux-arm64 | rpi3 | rpi4 | m2-pro | orangepi5-ultra)
                     target_arch="arm64"
                     ;;
                 beaglebone-black | rpi1 | rpi2)
                     # 32 bit ARM, cross built on an arm64 host
                     target_arch="arm64"
+                    ;;
+                starpro64)
+                    # 64 bit RISC-V, cross built on an amd64 host
+                    target_arch="amd64"
                     ;;
                 x201 | x230)
                     target_arch="amd64"
@@ -8176,7 +8214,7 @@ main() {
             #                "${ansible_roles}"
             exit 0
             ;;
-        gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra | containeros-virt | nomadbsd | 9front)
+        gentoo-containeros | gentoo-k8s | gentoo-sway | gentoo-sway-virt | gentoo-sway-pine64 | gentoo-sway-rockpro64 | gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64 | gentoo-stage3-starpro64 | containeros-virt | nomadbsd | 9front)
             # download_miss/gentoo_fetch_stage3 (called below) expect a
             # "path" in scope to fetch into
             local path
@@ -8221,10 +8259,12 @@ main() {
             install_boot_entries "${esp_dev}" "${mnt_path}"
             install_provision_files "${esp_dev}" "${mnt_path}"
 
-            # Binpkgs and provisioning apply to the Gentoo slots only
+            # Binpkgs and provisioning apply to the Gentoo slots only, a
+            # plain stage3 stays as build-stage3 built it
             local i
             for i in "${!comp_name[@]}"; do
-                if [ "gentoo" != "${comp_provider[$i]}" ]; then
+                if [ "gentoo" != "${comp_provider[$i]}" ] ||
+                    [ "stage3" = "${comp_provider_arg[$i]}" ]; then
                     continue
                 fi
 
@@ -8279,7 +8319,8 @@ main() {
             printf "          containeros-virt, freebsd, gentoo-containeros,\n"
             printf "          gentoo-k8s, gentoo-sway, gentoo-sway-pine64,\n"
             printf "          gentoo-sway-rockpro64, gentoo-sway-orangepi5-ultra,\n"
-            printf "          gentoo-sway-virt, nomadbsd\n"
+            printf "          gentoo-sway-starpro64, gentoo-sway-virt,\n"
+            printf "          gentoo-stage3-starpro64, nomadbsd\n"
             show_usage
             exit 1
             ;;

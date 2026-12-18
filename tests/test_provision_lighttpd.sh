@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# End-to-end tests for first-boot provisioning: provisioner seals fake device
-# files, cfg-provision's router/ lighttpd config and CGI serve them over mutual
+# End-to-end tests for first-boot provisioning: provisioner seals fake machine
+# files, machines-config's router/ lighttpd config and CGI serve them over mutual
 # TLS, with the same mod_wolfssl the router uses, and provisioner fetch
 # fetches, opens and applies them. ROUTER_IMPL=go serves them with
 # provisioner router instead of lighttpd. provisioner comes from
@@ -22,7 +22,7 @@ setup_suite() {
     fi
 
     SCRIPT_UNDER_TEST="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/image-builder"
-    CFG_PROVISION="${CFG_PROVISION:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/cfg-provision}"
+    CFG_PROVISION="${CFG_PROVISION:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/machines-config}"
     CFG_SERVICES="${CFG_SERVICES:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/cfg-services}"
     ROUTER="${CFG_PROVISION}/router"
     local f
@@ -195,10 +195,10 @@ EOF
             exit 1
         }
     for name in testdev timedev hostdev multidev bothdev k8smaster k8sclient unitdev lingerdev; do
-        install -m 0640 -o root -g www-data "${W}/devices/${name}.cms" "/etc/provision/${name}.cms"
+        install -m 0640 -o root -g www-data "${W}/machines/${name}.cms" "/etc/provision/${name}.cms"
     done
     install -m 0640 -o root -g www-data "${W}/plain/bothdev.toml" /etc/provision/bothdev.toml
-    install -m 0640 -o root -g www-data "${W}/devices/testdev.cms" /etc/provision/swapdev.cms
+    install -m 0640 -o root -g www-data "${W}/machines/testdev.cms" /etc/provision/swapdev.cms
     seal_with "${W}/rogue-signer" "${W}/roguedev" "${W}/plaindev.toml" /etc/provision/roguedev.cms
     seal_with "${W}/testdev" "${W}/imposterdev" "${W}/plaindev.toml" /etc/provision/imposterdev.cms
     chown root:www-data /etc/provision/*.cms
@@ -276,7 +276,7 @@ test_lighttpd_loads_the_router_config() {
     assert "lighttpd -tt -f ${W}/lighttpd.conf"
 }
 
-test_a_device_gets_its_own_file() {
+test_a_machine_gets_its_own_file() {
     assert_equals "$(cat /etc/provision/testdev.cms)" "$(fetch testdev)"
 }
 
@@ -284,7 +284,7 @@ test_a_sealed_file_wins_over_a_plain_one() {
     assert_equals "$(cat /etc/provision/bothdev.cms)" "$(fetch bothdev)"
 }
 
-test_a_device_without_a_file_gets_nothing() {
+test_a_machine_without_a_file_gets_nothing() {
     assert_equals "200 0" "$(fetch nobody -o /dev/null -w '%{http_code} %{size_download}')"
 }
 
@@ -301,7 +301,7 @@ test_a_cn_that_is_not_a_name_is_forbidden() {
         "a CN with a slash must not reach the file system"
 }
 
-test_a_wrong_pin_is_refused_by_the_device() {
+test_a_wrong_pin_is_refused_by_the_machine() {
     assert_fails "curl -sS --max-time 10 --cacert ${W}/ca.pem --pinnedpubkey sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= --cert ${W}/testdev.pem --key ${W}/testdev.key -o /dev/null https://127.0.0.1:8443/cgi-bin/provision"
 }
 
@@ -540,7 +540,7 @@ test_users_shells_environment_and_clones_are_provisioned() {
     assert "grep -qx -- '--no-block start provision-git-clone.service' ${W}/multi-systemctl" \
         "clones run in their own unit, not before logins"
 
-    assert "id newbie" "a user the device does not have is created"
+    assert "id newbie" "a user the machine does not have is created"
     assert "id -nG newbie | grep -qw wheel" "in wheel, which ssh and su require"
     assert "test -d /home/newbie"
     assert "grep -qxF '${DEVICE_KEY}' /home/newbie/.ssh/authorized_keys"
@@ -579,7 +579,7 @@ test_queued_repositories_are_cloned_shallow_as_their_user() {
         "only the failed clone stays queued"
 }
 
-device_esp() {
+machine_esp() {
     rm -rf "${W}/${1}-esp"
     mkdir -p "${W}/${1}-esp/provision"
     [ "${2:-}" = noca ] || cp "${W}/ca.pem" "${W}/${1}-esp/provision/ca.pem"
@@ -600,7 +600,7 @@ provision_as() {
 
 test_a_plain_file_is_refused_when_the_esp_has_a_ca() {
     install_fetch_provision
-    device_esp plaindev
+    machine_esp plaindev
 
     local out
     out="$(provision_as plaindev plainuser)"
@@ -611,7 +611,7 @@ test_a_plain_file_is_refused_when_the_esp_has_a_ca() {
 
 test_a_plain_file_is_taken_without_a_ca_on_the_esp() {
     install_fetch_provision
-    device_esp plaindev noca
+    machine_esp plaindev noca
 
     local out
     out="$(provision_as plaindev plainnoca)"
@@ -621,7 +621,7 @@ test_a_plain_file_is_taken_without_a_ca_on_the_esp() {
 
 test_a_file_signed_under_another_ca_is_refused() {
     install_fetch_provision
-    device_esp roguedev
+    machine_esp roguedev
 
     local out
     out="$(provision_as roguedev rogueuser)"
@@ -632,7 +632,7 @@ test_a_file_signed_under_another_ca_is_refused() {
 
 test_a_file_signed_by_another_certificate_of_the_ca_is_refused() {
     install_fetch_provision
-    device_esp imposterdev
+    machine_esp imposterdev
 
     local out
     out="$(provision_as imposterdev imposteruser)"
@@ -641,20 +641,20 @@ test_a_file_signed_by_another_certificate_of_the_ca_is_refused() {
     assert_fails "test -e /home/imposteruser/.ssh/authorized_keys"
 }
 
-test_a_file_sealed_for_another_device_does_not_open() {
+test_a_file_sealed_for_another_machine_does_not_open() {
     install_fetch_provision
-    device_esp swapdev
+    machine_esp swapdev
 
     local out
     out="$(provision_as swapdev swapuser)"
     assert_equals 1 "$?" "${out}"
-    assert_matches "does not decrypt with this device's key" "${out}"
+    assert_matches "does not decrypt with this machine's key" "${out}"
     assert_fails "test -e /home/swapuser/.ssh/authorized_keys"
 }
 
 test_a_sealed_file_without_a_ca_on_the_esp_is_opened_with_a_warning() {
     install_fetch_provision
-    device_esp timedev noca
+    machine_esp timedev noca
 
     local out
     out="$(provision_as timedev sealednoca)"
@@ -684,7 +684,7 @@ install_k8s_roles() {
 test_a_k8s_master_gets_the_cluster_and_its_pki() {
     install_fetch_provision
     install_k8s_roles
-    device_esp k8smaster
+    machine_esp k8smaster
     stub systemctl "echo \"\$*\" >>${W}/k8smaster-systemctl"
 
     local out
@@ -708,7 +708,7 @@ test_a_k8s_client_gets_the_cluster_without_pki() {
     install_fetch_provision
     install_k8s_roles
     rm -rf /etc/provision/k8s-pki
-    device_esp k8sclient
+    machine_esp k8sclient
     stub systemctl "echo \"\$*\" >>${W}/k8sclient-systemctl"
 
     local out
@@ -722,7 +722,7 @@ test_a_k8s_client_gets_the_cluster_without_pki() {
 
 test_systemd_units_are_installed_enabled_and_started() {
     install_fetch_provision
-    device_esp unitdev
+    machine_esp unitdev
     rm -rf "${W}/unitdev-bin"
     mkdir -p "${W}/unitdev-bin"
     : >"${W}/unitdev-systemctl"

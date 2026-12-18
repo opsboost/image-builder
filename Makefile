@@ -6,7 +6,7 @@ test:
 test-boot:
 	./tests/bash_unit tests/test_boot_9front.sh
 
-CFG_PROVISION ?= ../cfg-provision
+CFG_PROVISION ?= ../machines-config
 CFG_SERVICES ?= ../cfg-services
 PROVISIONER_BIN ?=
 PODMAN ?= podman

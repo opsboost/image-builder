@@ -2144,7 +2144,7 @@ test_provision_certs_put_certs_key_and_pin_on_the_esp() {
     rm -rf "${d}" "${f}" "${disk}"
 }
 
-test_provision_add_trust_takes_the_device_certs_from_cfg_provision() {
+test_provision_add_trust_takes_the_machine_certs_from_machines_config() {
     local d
     d="$(mktemp -d)"
     local c
@@ -2198,7 +2198,7 @@ test_provision_add_trust_refuses_before_touching_the_disk() {
     provision_add_trust "${disk}" "../testdev" >/dev/null 2>&1
     assert_equals 1 "$?" "a path is not a name"
     provision_add_trust "${disk}" nodev >/dev/null 2>&1
-    assert_equals 1 "$?" "a device cfg-provision has no certificate for"
+    assert_equals 1 "$?" "a machine machines-config has no certificate for"
     provision_add_trust "${disk}" otherdev >/dev/null 2>&1
     assert_equals 1 "$?" "a certificate for another CN"
     provision_add_trust /nonexistent/disk.raw testdev >/dev/null 2>&1
@@ -2269,7 +2269,7 @@ provision_toml_python() {
 
 test_sway_targets_use_systemd_networkd() {
     local t
-    for t in gentoo-sway gentoo-sway-virt gentoo-sway-pine64 gentoo-sway-rockpro64 gentoo-sway-orangepi5-ultra; do
+    for t in gentoo-sway gentoo-sway-virt gentoo-sway-pine64 gentoo-sway-rockpro64 gentoo-sway-orangepi5-ultra gentoo-stage3-starpro64; do
         assert_equals "systemd-networkd-dhcp" "$(net_mode_for_target gokrazy-dhcp "${t}")" "${t}"
     done
     assert_equals "gokrazy-dhcp" "$(net_mode_for_target gokrazy-dhcp gentoo-containeros)" \
