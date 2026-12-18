@@ -239,11 +239,10 @@ edk2_repo_url="${EDK2_REPO_URL:-https://raw.githubusercontent.com/retrage/edk2-n
 edk2_build="${EDK2_BUILD:-RELEASE}"
 
 # u-root
-# Prebuilt initramfs artifacts, as with the kernel. The release
-# publishes one per architecture and no checksum files to verify them
-# against, so these are fetched unverified
-u_root_repo_url="https://github.com/bbusse/u-root-build/releases/download/latest"
-u_root_release_url="https://github.com/bbusse/u-root-build/releases/tag/latest"
+# Where u-root-build pushes its images: u-root-ARCH carries the prebuilt
+# initramfs-ARCH.cpio. riscv64 builds on the Forgejo instance's mirror and
+# pushes there, U_ROOT_REGISTRY=git.e2m.io/bbusse
+u_root_registry="${U_ROOT_REGISTRY:-ghcr.io/bbusse}"
 # Space separated u-root commands to install for the image user, symlinks
 # in ~/.local/bin to the initramfs's multicall bb
 u_root_commands="${U_ROOT_COMMANDS:-}"
@@ -5511,7 +5510,7 @@ gentoo_fetch_stage4() {
 
     info "gentoo: Fetching stage4"
 
-    gentoo_image_file \
+    image_file \
         "${gentoo_registry}/gentoo-stage4-${target_flavour}-${target_arch}:${target_version}" \
         "${target_arch}" \
         "/${gentoo_stage4_file}" \
@@ -5533,15 +5532,16 @@ gentoo_fetch_stage3() {
 
     info "Fetching stage3"
 
-    gentoo_image_file "${gentoo_registry}/gentoo-stage3-${target_arch}:latest" \
+    image_file "${gentoo_registry}/gentoo-stage3-${target_arch}:latest" \
         "${target_arch}" \
         "/stage3.tar.xz" \
         "${path:-.}/${gentoo_stage3_file}"
 }
 
-# Copy one file out of an image of gentoo-build's. They are FROM scratch
-# tarball carriers, so the container is only created, never run
-gentoo_image_file() {
+# Copy one file out of an image of gentoo-build's or u-root-build's. They
+# are FROM scratch file carriers, so the container is only created, never
+# run
+image_file() {
     local image
     image="${1}"
     local platform
@@ -5553,13 +5553,13 @@ gentoo_image_file() {
     local ctr
 
     if ! podman pull --platform="${platform}" "${image}"; then
-        error "$(printf "gentoo: Can not pull %s\n" "${image}")"
+        error "$(printf "podman: Can not pull %s\n" "${image}")"
         exit 1
     fi
     ctr="$(podman create --platform="${platform}" "${image}")"
     if ! podman cp "${ctr}:${src}" "${dest}"; then
         podman rm "${ctr}" >/dev/null
-        error "$(printf "gentoo: %s holds no %s\n" "${image}" "${src}")"
+        error "$(printf "podman: %s holds no %s\n" "${image}" "${src}")"
         exit 1
     fi
     podman rm "${ctr}" >/dev/null
@@ -5634,8 +5634,8 @@ build_gentoo_stage4() {
         -f Containerfile
 }
 
-# Fetch a prebuilt u-root initramfs rather than building one. The
-# release carries no checksums, so there is nothing to verify against
+# Take the prebuilt u-root initramfs out of u-root-build's image rather
+# than building one
 u_root_fetch() {
     local download_path
     download_path="${1}"
@@ -5653,13 +5653,13 @@ u_root_fetch() {
 
     info "$(printf "u-root: Fetching %s\n" "${initramfs_file}")"
 
-    # download exits on failure, so run it in a subshell to report which
-    # architecture is missing rather than just that a fetch failed
-    if ! (download "${u_root_repo_url}/${initramfs_file}" \
-        "${download_path}" \
-        "${DOWNLOAD_RETRIES}"); then
+    # image_file exits on failure, so run it in a subshell to report which
+    # architecture is missing rather than just that a pull failed
+    if ! (image_file "${u_root_registry}/u-root-${target_arch}:latest" \
+        "${target_arch}" \
+        "/${initramfs_file}" \
+        "${download_path}/${initramfs_file}"); then
         error "$(printf "u-root: No initramfs published for %s\n" "${target_arch}")"
-        error "$(printf "See %s\n" "${u_root_release_url}")"
         error "$(printf "Or build one locally:\n\n  # image-builder build u-root %s\n" \
             "${target_arch}")"
         exit 1
@@ -5762,7 +5762,7 @@ build_u_root() {
 
     if [ -z "$platform" ]; then
         error "$(printf "u-root-build: Unsupported target platform: %s\n" "${target_arch}")"
-        error "u-root-build: target_arch must be amd64 or arm64\n"
+        error "u-root-build: target_arch must be amd64, arm64 or riscv64\n"
         exit 1
     fi
 
