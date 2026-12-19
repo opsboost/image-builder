@@ -5624,7 +5624,9 @@ build_gentoo_stage4() {
 
     info "podman: Building ${target_flavour} for ${platform}"
 
-    podman buildx build --cap-add=SYS_PTRACE \
+    # MKNOD: the stage3 extract creates its /dev nodes, podman leaves the
+    # capability out by default
+    podman buildx build --cap-add=SYS_PTRACE --cap-add=MKNOD \
         --platform="${platform}" \
         --build-arg TARGET_ARCH="$target_arch" \
         --build-arg TARGET_FLAVOUR="$target_flavour" \
