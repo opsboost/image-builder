@@ -5625,8 +5625,11 @@ build_gentoo_stage4() {
     info "podman: Building ${target_flavour} for ${platform}"
 
     # MKNOD: the stage3 extract creates its /dev nodes, podman leaves the
-    # capability out by default
+    # capability out by default. No layer cache and fresh base images: a
+    # runner that keeps its storage would otherwise reuse the gentoo-config
+    # fetch and stale :latest images
     podman buildx build --cap-add=SYS_PTRACE --cap-add=MKNOD \
+        --no-cache --pull=always \
         --platform="${platform}" \
         --build-arg TARGET_ARCH="$target_arch" \
         --build-arg TARGET_FLAVOUR="$target_flavour" \
