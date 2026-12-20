@@ -51,8 +51,10 @@ target_arch="amd64"
 # Kernel
 kernel_src_url="https://github.com/torvalds/linux"
 kernel_version="6.1.0-rc8"
-kernel_repo_url="https://github.com/bbusse/linux-kernel-build/releases/download/latest"
-kernel_config_url="https://raw.githubusercontent.com/bbusse/linux-kernel-config/main"
+# A local build is the file:// URL of a linux-kernel-build output directory
+# or of a linux-kernel-config checkout
+kernel_repo_url="${KERNEL_REPO_URL:-https://github.com/bbusse/linux-kernel-build/releases/download/latest}"
+kernel_config_url="${KERNEL_CONFIG_URL:-https://raw.githubusercontent.com/bbusse/linux-kernel-config/main}"
 
 # Alma
 alma_version="9.1"
@@ -507,6 +509,12 @@ download() {
 
     # --output-dir needs a new enough cURL
     cd "${path}" || exit 1
+
+    # A file:// URL of this directory names the file already here, and curl
+    # cuts a large file short when it copies it onto itself
+    if [ "file://${PWD}/${url##*/}" = "${url}" ]; then
+        return 0
+    fi
 
     while [ "${attempt}" -le "${retries}" ]; do
         if curl -s -S --fail -LO "${url}"; then
@@ -2664,6 +2672,22 @@ composition_load() {
             "" \
             "efi"
         ;;
+    u-root-iphone4)
+        # No partition and no initramfs to fetch, u-root is built into the
+        # kernel. See ram_image_create
+        composition_add "u-root" \
+            "none" \
+            "" \
+            "none" \
+            "0" \
+            "zImage-iphone4" \
+            "zImage-iphone4" \
+            "" \
+            "" \
+            "" \
+            "linux"
+        composition_set_dtb "dtb-iphone4" "dtb-iphone4"
+        ;;
     *)
         # Keeps targets that partition a disk without describing one -
         # alma - on the layout they had before compositions existed
@@ -4737,7 +4761,7 @@ container_platform() {
 board_arch() {
     case "${1}" in
     rpi0 | rpi0w | rpi1) echo "armhf" ;;
-    rpi2) echo "armv7" ;;
+    rpi2 | iphone4) echo "armv7" ;;
     rpi02w | rpi3 | rpi4 | rpi5) echo "arm64" ;;
     pine64 | rockpro64 | orangepi5-ultra) echo "arm64" ;;
     starpro64) echo "riscv64" ;;
@@ -4752,11 +4776,72 @@ board_arch() {
 # and knows nothing about UEFI, so those boards cannot boot the ESP and
 # systemd-boot layout a composition builds. Third party UEFI firmware
 # exists for the pi3 and pi4, but not for the ARMv6 boards
+#
+# The iPhone 4 has no firmware that reads a disk and no storage of ours to
+# write, so kexec or openiBoot loads one file into RAM, see ram_image_create
 board_boot_method() {
     case "${1}" in
     rpi*) echo "rpi-firmware" ;;
+    iphone4) echo "ram" ;;
     *) echo "uefi" ;;
     esac
+}
+
+# write, run and boot-test work on a disk image, and a RAM-boot board has
+# neither a card to write nor a QEMU machine
+require_disk_board() {
+    local build_target
+    build_target="${1}"
+
+    local board
+    board="$(target_board "${build_target}")"
+    if [ "ram" != "$(board_boot_method "${board}")" ]; then
+        return 0
+    fi
+
+    error "$(printf "%s: %s runs one file from RAM, which kexec or its boot loader puts there\n" \
+        "${build_target}" "${board}")"
+    error "$(printf "It takes no disk image, only\n\n  # image-builder create u-root-%s\n" \
+        "${board}")"
+    exit 1
+}
+
+# The image of a RAM-boot board: Its kernel with the device tree appended,
+# where CONFIG_ARM_APPENDED_DTB makes the kernel look for it. Userland is the
+# initramfs linux-kernel-build puts into that kernel
+#
+# Such a kernel is never published, the iPhone 4's carries Apple's firmware
+# and the sshd keys. It comes from KERNEL_REPO_URL, by default the output of
+# a linux-kernel-build checkout next to image-builder, whose files have no
+# -latest in their names
+ram_image_create() {
+    local build_target
+    build_target="${1}"
+    local path
+    path="${2}"
+
+    local board
+    board="$(target_board "${build_target}")"
+    if [ "u-root-${board}" != "${build_target}" ]; then
+        require_disk_board "${build_target}"
+    fi
+
+    local target_arch
+    target_arch="$(board_arch "${board}")"
+    composition_load "${build_target}" "${target_arch}"
+
+    local repo
+    repo="${KERNEL_REPO_URL:-file://$(dirname "${SCRIPT_PATH}")/linux-kernel-build/output}"
+
+    local f
+    for f in "${comp_kernel_src[0]}" "${comp_dtb_src[0]}"; do
+        download_miss "${path}" "${repo}/${f}" "${repo}/${f}.sha384" "${f}.sha384"
+    done
+
+    local img
+    img="${path}/${build_target}-${target_arch}.zImage"
+    cat "${path}/${comp_kernel_src[0]}" "${path}/${comp_dtb_src[0]}" >"${img}"
+    info "$(printf "Created %s\n" "${img}")"
 }
 
 # The board a target names, if it names one. A board name may have a dash
@@ -7788,12 +7873,13 @@ show_usage() {
     printf "                    gentoo-containeros | gentoo-k8s | gentoo-sway |\n"
     printf "                    gentoo-sway-pine64 | gentoo-sway-rockpro64 |\n"
     printf "                    gentoo-sway-orangepi5-ultra | gentoo-sway-starpro64 |\n"
-    printf "                    gentoo-sway-virt | gentoo-stage3-starpro64 | nomadbsd\n"
+    printf "                    gentoo-sway-virt | gentoo-stage3-starpro64 | nomadbsd |\n"
+    printf "                    u-root-iphone4\n"
     printf "\n"
     printf "  ARCH              amd64, arm64, armv7, armhf or riscv64\n"
     printf "  BOARD             rpi0 | rpi0w | rpi1 | rpi2 | rpi02w | rpi3 |\n"
     printf "                    rpi4 | rpi5 | pine64 | rockpro64 |\n"
-    printf "                    orangepi5-ultra | starpro64 | x230\n"
+    printf "                    orangepi5-ultra | starpro64 | x230 | iphone4\n"
     printf "                    A board pins the architecture it can run\n"
     printf "  CA_CERT           A PEM certificate provisioner fetch verifies the\n"
     printf "                    provisioning host against, defaults to\n"
@@ -7845,6 +7931,16 @@ show_usage() {
     printf "  or later by provision-certs, or by provision-add-trust, which takes\n"
     printf "  machine NAME's from machines-config's certs/NAME/ (CFG_PROVISION,\n"
     printf "  default ../machines-config)\n"
+    printf "\n"
+    printf "  u-root-iphone4 is no disk image but the one file the phone runs from\n"
+    printf "  RAM, loaded by kexec or openiBoot: Its kernel with the device tree\n"
+    printf "  appended, u-root built in, written as u-root-iphone4-armv7.zImage.\n"
+    printf "  That kernel is never published. It is taken from KERNEL_REPO_URL, by\n"
+    printf "  default file://../linux-kernel-build/output next to image-builder.\n"
+    printf "  write, run and boot-test refuse the board\n"
+    printf "\n"
+    printf "  KERNEL_REPO_URL and KERNEL_CONFIG_URL replace the kernel release and\n"
+    printf "  the kernel config source, file:// URLs for local ones\n"
     printf "\n"
     printf "  write puts U-Boot on a pine64 or rockpro64 card after the image,\n"
     printf "  taken from UBOOT_IMAGE or the FreeBSD, Debian or Fedora U-Boot\n"
@@ -8056,7 +8152,7 @@ main() {
                 virt-arm64 | virt-xnulinux-arm64 | rpi3 | rpi4 | m2-pro | orangepi5-ultra)
                     target_arch="arm64"
                     ;;
-                beaglebone-black | rpi1 | rpi2)
+                beaglebone-black | rpi1 | rpi2 | iphone4)
                     # 32 bit ARM, cross built on an arm64 host
                     target_arch="arm64"
                     ;;
@@ -8107,6 +8203,12 @@ main() {
 
     # Create disk image
     if [ "create" == "${1}" ]; then
+        # Joining two files needs no root
+        if [ "ram" = "$(board_boot_method "$(target_board "${2}")")" ]; then
+            ram_image_create "${2}" "${img_path}"
+            exit 0
+        fi
+
         reexec_privileged "$@"
 
         if ! provision_trust_check "${provision_ca_cert}" "${provision_pinned_pubkey}" \
@@ -8327,7 +8429,7 @@ main() {
             printf "          gentoo-k8s, gentoo-sway, gentoo-sway-pine64,\n"
             printf "          gentoo-sway-rockpro64, gentoo-sway-orangepi5-ultra,\n"
             printf "          gentoo-sway-starpro64, gentoo-sway-virt,\n"
-            printf "          gentoo-stage3-starpro64, nomadbsd\n"
+            printf "          gentoo-stage3-starpro64, nomadbsd, u-root-iphone4\n"
             show_usage
             exit 1
             ;;
@@ -8432,6 +8534,8 @@ main() {
 
     # Write disk image to device
     if [ "write" == "${1}" ]; then
+        require_disk_board "${2}"
+
         # We need root privileges
         check_root_fail
 
@@ -8555,6 +8659,8 @@ main() {
 
     # Boot the image under qemu and check it reaches a working userland
     if [ "boot-test" == "${1}" ]; then
+        require_disk_board "${2}"
+
         # Rewriting the image's loader.conf needs a loop device
         reexec_privileged "$@"
 
@@ -8681,6 +8787,8 @@ main() {
             show_usage
             exit 1
         fi
+
+        require_disk_board "${build_target}"
 
         local target_arch
         target_arch="${3:-${TARGET_ARCH:-$(sys_arch)}}"

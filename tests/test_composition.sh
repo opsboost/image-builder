@@ -1004,6 +1004,85 @@ test_uefi_boards_and_boardless_targets_are_allowed() {
     assert "require_uefi_board containeros-virt"
 }
 
+test_the_iphone4_is_an_armv7_board_booted_from_ram() {
+    assert_equals "armv7" "$(board_arch iphone4)"
+    assert_equals "ram" "$(board_boot_method iphone4)"
+    assert_equals "iphone4" "$(target_board u-root-iphone4)"
+}
+
+test_the_iphone4_image_is_a_kernel_and_its_device_tree() {
+    composition_load "u-root-iphone4" "armv7"
+
+    assert_equals "1" "$(comp_count)"
+    assert_equals "none 0" "${comp_fs[0]} ${comp_part[0]}" "nothing of it goes on a disk"
+    assert_equals "zImage-iphone4 dtb-iphone4" "${comp_kernel_src[0]} ${comp_dtb_src[0]}" \
+        "a local build's names, without -latest"
+    assert_equals "" "${comp_initrd_src[0]}" "u-root is built into the kernel"
+}
+
+# A local kernel build as linux-kernel-build leaves it: The kernel holds
+# "hello", the device tree "world"
+ram_kernel_repo() {
+    printf 'hello\n' >"${1}/zImage-iphone4"
+    printf 'world\n' >"${1}/dtb-iphone4"
+    printf '%s  zImage-iphone4\n' \
+        1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c \
+        >"${1}/zImage-iphone4.sha384"
+    printf '%s  dtb-iphone4\n' \
+        8c3276526682d9df8ab4b2a50e80d8fa8fe285d12bc862f285da0231d0437ccfd25a7496de7cf91566287a3a6c0b310b \
+        >"${1}/dtb-iphone4.sha384"
+}
+
+test_ram_image_is_the_kernel_with_the_device_tree_appended() {
+    local d
+    d="$(mktemp -d)"
+    mkdir "${d}/repo" "${d}/out"
+    ram_kernel_repo "${d}/repo"
+
+    (KERNEL_REPO_URL="file://${d}/repo" ram_image_create u-root-iphone4 "${d}/out") >/dev/null 2>&1
+
+    assert_equals "$(printf 'hello\nworld\n')" "$(cat "${d}/out/u-root-iphone4-armv7.zImage")"
+
+    rm -rf "${d}"
+}
+
+test_ram_image_refuses_a_kernel_that_fails_its_checksum() {
+    local d
+    d="$(mktemp -d)"
+    mkdir "${d}/repo" "${d}/out"
+    ram_kernel_repo "${d}/repo"
+    printf 'other\n' >"${d}/repo/zImage-iphone4"
+
+    assert_fails "KERNEL_REPO_URL=file://${d}/repo ram_image_create u-root-iphone4 ${d}/out"
+    assert_fails "test -e ${d}/out/u-root-iphone4-armv7.zImage" "nothing is joined from it"
+
+    rm -rf "${d}"
+}
+
+test_download_skips_a_file_url_of_its_own_directory() {
+    local d
+    d="$(cd "$(mktemp -d)" && pwd -P)"
+    touch "${d}/zImage-iphone4"
+
+    (
+        curl() { touch "${d}/fetched"; }
+        download "file://${d}/zImage-iphone4" "${d}"
+    ) >/dev/null 2>&1
+
+    assert_fails "test -e ${d}/fetched" \
+        "curl cuts a large file short when told to copy it onto itself"
+
+    rm -rf "${d}"
+}
+
+test_a_ram_board_takes_no_disk_image() {
+    assert_fails "require_disk_board u-root-iphone4" "nothing to write, run or boot-test"
+    assert_fails "ram_image_create alpine-sway-iphone4 /tmp" \
+        "the Alpine images are Raspberry Pi cards"
+    assert "require_disk_board gentoo-sway-pine64"
+    assert "require_disk_board containeros-virt" "no board named"
+}
+
 test_freebsd_is_left_out_unless_included() {
     composition_load "gentoo-sway-pine64" "arm64"
 
