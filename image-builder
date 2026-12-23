@@ -5627,7 +5627,7 @@ gentoo_fetch_stage3() {
 
 # Copy one file out of an image of gentoo-build's or u-root-build's. They
 # are FROM scratch file carriers, so the container is only created, never
-# run
+# run. They have no command, create needs one
 image_file() {
     local image
     image="${1}"
@@ -5643,7 +5643,7 @@ image_file() {
         error "$(printf "podman: Can not pull %s\n" "${image}")"
         exit 1
     fi
-    ctr="$(podman create --platform="${platform}" "${image}")"
+    ctr="$(podman create --platform="${platform}" "${image}" none)"
     if ! podman cp "${ctr}:${src}" "${dest}"; then
         podman rm "${ctr}" >/dev/null
         error "$(printf "podman: %s holds no %s\n" "${image}" "${src}")"
@@ -5668,7 +5668,7 @@ gentoo_stage4_seed() {
         return 0
     fi
 
-    ctr=$(podman create --platform="$platform" "$image")
+    ctr=$(podman create --platform="$platform" "$image" none)
     podman cp "${ctr}:/var/cache/binpkgs/." binpkgs-seed/
     podman rm "$ctr"
     podman rmi "$image"
@@ -5867,7 +5867,7 @@ build_u_root() {
         -f Containerfile
 
     local container_id
-    container_id=$(podman create u-root)
+    container_id=$(podman create u-root none)
     podman cp "${container_id}:/u-root-${target_arch}" "output/u-root-${target_arch}"
     podman cp "${container_id}:/initramfs-${target_arch}.cpio" "output/initramfs-${target_arch}.cpio"
     podman rm "${container_id}"
