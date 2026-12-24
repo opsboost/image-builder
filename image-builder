@@ -6449,6 +6449,11 @@ gentoo_install_stage4_binpkgs() {
         mkdir -p "${mnt_path}/etc/portage/profile"
         cp -r gentoo-config/profile.arm64/. "${mnt_path}/etc/portage/profile/"
         ;;
+    riscv64)
+        # One LLVM for all packages, see gentoo-config/profile.riscv64
+        mkdir -p "${mnt_path}/etc/portage/profile"
+        cp -r gentoo-config/profile.riscv64/. "${mnt_path}/etc/portage/profile/"
+        ;;
     esac
 
     local overlays
